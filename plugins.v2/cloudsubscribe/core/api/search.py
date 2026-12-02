@@ -17,7 +17,6 @@ from .. import CloudDriveCapability, OwnerDelegator, SearchCapability, build_res
 from ..config import UIConfig
 from ..media import apply_media_identity, recognize_media, search_medias
 from ...handlers.search import SearchHandler
-from ...search.hdhive import HDHIVE_DETAIL_RESOURCE_TYPES
 from ...search.magnet import parse_size_str
 from ...search.matching import extract_resource_tags
 from ...search.scanner import SearchSourceRegistry
@@ -376,31 +375,17 @@ class SearchApi(OwnerDelegator):
         item = payload.get("item") if isinstance(payload.get("item"), dict) else {}
         try:
             points = max(0, int(item.get("unlock_points") or 0))
-            free_hdhive_access = (
-                    source == "hdhive"
-                    and points == 0
+            free_access = (
+                    points == 0
                     and bool(item.get("need_access"))
                     and bool(item.get("is_free") or item.get("is_unlocked"))
             )
-            zero_point_hdhive_unlock = (
-                    source == "hdhive"
-                    and points == 0
-                    and bool(item.get("need_unlock"))
-                    and bool(item.get("is_free"))
-            )
-            if points <= 0 and not (
-                    free_hdhive_access or zero_point_hdhive_unlock
-            ):
+            if points <= 0 and not free_access:
                 return {"success": False, "message": "该资源不需要积分解锁"}
             resource_ref = str(
                 item.get("resource_ref") or item.get("id") or ""
             ).strip()
             resource_type = normalize_resource_type(item.get("resource_type"))
-            if source == "hdhive" and (
-                    not resource_ref
-                    or resource_type not in HDHIVE_DETAIL_RESOURCE_TYPES
-            ):
-                return {"success": False, "message": "HDHive 资源标识或类型无效"}
             handler = self._build_test_search_handler(
                 source,
                 self._test_search_config(source, payload.get("config")),
@@ -421,16 +406,15 @@ class SearchApi(OwnerDelegator):
                 url = handler.unlock_resource(source, candidate)
                 deducted_points = (
                     0
-                    if free_hdhive_access
-                       or bool(item.get("is_unlocked"))
+                    if free_access or bool(item.get("is_unlocked"))
                     else points
                 )
             finally:
                 handler.close(release_cache=False)
             if not url:
-                message = "资源链接获取失败" if free_hdhive_access else "资源解锁失败"
+                message = "资源链接获取失败" if free_access else "资源解锁失败"
                 return {"success": False, "message": message}
-            message = "资源链接已获取" if free_hdhive_access else "资源已解锁"
+            message = "资源链接已获取" if free_access else "资源已解锁"
             return {
                 "success": True,
                 "message": message,

@@ -3,11 +3,9 @@
 import asyncio
 import copy
 import inspect
-import secrets
 import time
 from threading import RLock
 from typing import Any, Dict, Tuple
-from urllib.parse import parse_qs, urlparse
 
 from app.log import logger
 from fastapi import Request
@@ -23,10 +21,6 @@ _ACCOUNT_REFRESH_GUARD = create_platform_ttl_cache(
     "account:refresh_guard", maxsize=16, ttl=30
 )
 _ACCOUNT_INFO_LOCK = RLock()
-_HDHIVE_OAUTH_PENDING = create_platform_ttl_cache(
-    "hdhive:oauth_pending", maxsize=16, ttl=10 * 60
-)
-_HDHIVE_OAUTH_LOCK = RLock()
 
 
 class AccountApi(OwnerDelegator):
@@ -336,155 +330,6 @@ class AccountApi(OwnerDelegator):
         except Exception as error:
             logger.debug(f"手动刷新账户信息失败：{error}")
             return {"success": False, "message": f"刷新账户信息失败：{error}"}
-
-    @staticmethod
-    def _hdhive_oauth_values(payload: Dict[str, Any]) -> Tuple[str, str, str, str]:
-        """校验授权发起和换 Token 共用的 OpenAPI 参数。"""
-        client_id = str(payload.get("client_id") or "").strip()
-        redirect_uri = str(payload.get("redirect_uri") or "").strip()
-        response_mode = str(payload.get("response_mode") or "redirect").strip().lower()
-        requested_scopes = [
-            value for value in str(
-                payload.get("scope") or "query unlock write"
-            ).split()
-            if value in {"query", "unlock", "write"}
-        ]
-        scopes = list(dict.fromkeys(requested_scopes))
-        if "query" not in scopes:
-            scopes.insert(0, "query")
-        if "write" not in scopes:
-            scopes.append("write")
-        if not client_id:
-            raise ValueError("请填写 HDHive OpenAPI Client ID")
-        parsed = urlparse(redirect_uri)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.fragment:
-            raise ValueError("OAuth Redirect URI 必须是无 fragment 的完整 HTTP/HTTPS 地址")
-        if response_mode not in {"redirect", "postmessage"}:
-            raise ValueError("当前插件仅支持 redirect 或 postmessage 授权回调")
-        return client_id, redirect_uri, " ".join(scopes), response_mode
-
-    def api_vue_hdhive_oauth_start(self, payload: Dict[str, Any]) -> dict:
-        """生成带服务端 state 记录的 HDHive OpenAPI 授权链接。"""
-        from ...search.hdhive import HDHiveOpenAPIClient
-
-        try:
-            payload = dict(payload or {})
-            client_id, redirect_uri, scope, response_mode = self._hdhive_oauth_values(payload)
-            state = secrets.token_urlsafe(32)
-            client = HDHiveOpenAPIClient(
-                app_secret="",
-                client_id=client_id,
-                proxy=self._search_proxy,
-                request_interval=self._search_runtime_value(
-                    "_hdhive_request_interval", 5.0
-                ),
-            )
-            try:
-                authorize_url = client.build_authorize_url(
-                    redirect_uri=redirect_uri,
-                    scope=scope,
-                    state=state,
-                    response_mode=response_mode,
-                )
-            finally:
-                client.close()
-            with _HDHIVE_OAUTH_LOCK:
-                _HDHIVE_OAUTH_PENDING.set(state, {
-                    "client_id": client_id,
-                    "redirect_uri": redirect_uri,
-                    "scope": scope,
-                    "response_mode": response_mode,
-                })
-            return {
-                "success": True,
-                "message": "HDHive 授权页已准备，请在 10 分钟内完成授权",
-                "data": {
-                    "authorize_url": authorize_url,
-                    "state": state,
-                    "response_mode": response_mode,
-                    "expires_in": 600,
-                },
-            }
-        except Exception as error:
-            return {"success": False, "message": str(error)}
-
-    def api_vue_hdhive_oauth_exchange(self, payload: Dict[str, Any]) -> dict:
-        """校验 OAuth state，使用授权码换 Token 并返回当前用户摘要。"""
-        from ...search.hdhive import HDHiveOpenAPIClient, HDHiveOpenAPIError
-
-        client = None
-        try:
-            payload = dict(payload or {})
-            client_id, redirect_uri, _scope, response_mode = self._hdhive_oauth_values(payload)
-            app_secret = str(payload.get("app_secret") or "").strip()
-            if not app_secret:
-                raise ValueError("请填写 HDHive OpenAPI 应用 Secret")
-
-            code = str(payload.get("code") or "").strip()
-            state = str(payload.get("state") or "").strip()
-            callback = str(payload.get("callback") or "").strip()
-            if callback:
-                parsed_callback = urlparse(callback)
-                query = parsed_callback.query if parsed_callback.scheme else callback.lstrip("?")
-                values = parse_qs(query, keep_blank_values=True)
-                code = str((values.get("code") or [code])[0] or "").strip()
-                state = str((values.get("state") or [state])[0] or "").strip()
-            if not code or not state:
-                raise ValueError("请粘贴包含 code 和 state 的完整回调 URL")
-
-            with _HDHIVE_OAUTH_LOCK:
-                pending = _HDHIVE_OAUTH_PENDING.get(state)
-            if not pending:
-                raise ValueError("授权 state 已失效，请重新打开授权页")
-            if (
-                    pending.get("client_id") != client_id
-                    or pending.get("redirect_uri") != redirect_uri
-                    or pending.get("response_mode") != response_mode
-            ):
-                raise ValueError("授权回调与发起授权时的应用配置不一致")
-
-            client = HDHiveOpenAPIClient(
-                app_secret=app_secret,
-                client_id=client_id,
-                proxy=self._search_proxy,
-                request_interval=self._search_runtime_value(
-                    "_hdhive_request_interval", 5.0
-                ),
-            )
-            token_data = client.exchange_code(code, redirect_uri)
-            warning = ""
-            user = {}
-            try:
-                user = client.get_me().get("data") or {}
-            except HDHiveOpenAPIError as error:
-                warning = f"Token 已获取，但读取授权用户失败：[{error.code}] {error.message}"
-            with _HDHIVE_OAUTH_LOCK:
-                _HDHIVE_OAUTH_PENDING.delete(state)
-            return {
-                "success": True,
-                "message": "HDHive OpenAPI 用户授权成功",
-                "data": {
-                    "access_token": client.access_token,
-                    "refresh_token": client.refresh_token,
-                    "token_expires_at": client.token_expires_at,
-                    "expires_in": token_data.get("expires_in") or 0,
-                    "refresh_expires_in": token_data.get("refresh_expires_in") or 0,
-                    "scope": token_data.get("scope") or pending.get("scope") or "",
-                    "scopes": token_data.get("scopes") or [],
-                    "user": user,
-                    "warning": warning,
-                },
-            }
-        except HDHiveOpenAPIError as error:
-            return {
-                "success": False,
-                "message": f"[{error.code}] {error.message} {error.description}".strip(),
-            }
-        except Exception as error:
-            return {"success": False, "message": str(error)}
-        finally:
-            if client:
-                client.close()
 
 
 def clear_account_cache(account_key: str = "") -> None:

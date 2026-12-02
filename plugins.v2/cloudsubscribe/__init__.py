@@ -109,7 +109,7 @@ class CloudSubscribe(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/odomu/MoviePilot-Plugins/main/icons/cloud.png"
     # 插件版本
-    plugin_version = "1.7.14"
+    plugin_version = "1.8.1"
     # 插件作者
     plugin_author = "odomu"
     # 作者主页
@@ -455,6 +455,44 @@ class CloudSubscribe(_PluginBase):
         stored_config = store.load_config()
         self._apply_plugin_config(stored_config, reset_runtime=True)
 
+    @staticmethod
+    def _migrate_search_config(config: Dict[str, Any]) -> Dict[str, Any]:
+        """迁移搜索渠道配置：清理已下线的渠道与历史排除正则。"""
+        migrated = dict(config or {})
+        try:
+            from .core.config import LEGACY_ANIME_EXCLUDE_RE
+            from .search.subs_filter import DEFAULT_ANIME_EXCLUDE_RE
+        except Exception as error:  # pragma: no cover - 导入异常不应阻断启动
+            logger.debug(f"搜索配置迁移跳过：{error}")
+            return migrated
+
+        for prefix in ("mikan", "animegarden", "anibt"):
+            key = f"{prefix}_exclude_re"
+            if str(migrated.get(key) or "").strip() == LEGACY_ANIME_EXCLUDE_RE:
+                migrated[key] = DEFAULT_ANIME_EXCLUDE_RE
+
+        raw_order = migrated.get("search_source_order")
+        if isinstance(raw_order, str):
+            raw_order = [item.strip() for item in raw_order.split(",") if item.strip()]
+        if isinstance(raw_order, list):
+            supported = {"mikan", "animegarden", "anibt"}
+            cleaned = [
+                str(item).strip().lower()
+                for item in raw_order
+                if str(item).strip().lower() in supported
+            ]
+            deduped = list(dict.fromkeys(cleaned))
+            if not deduped:
+                deduped = ["mikan", "animegarden", "anibt"]
+            # AniBT 是 1.8.0 新增渠道，历史配置里没有它；补到末尾让新渠道默认可用，
+            # 用户仍可在「搜索资源优先级」里自行调整顺序或移除。
+            if "anibt" not in deduped:
+                deduped.append("anibt")
+            if deduped != raw_order:
+                migrated["search_source_order"] = deduped
+                logger.info(f"已清理搜索渠道优先级列表：{raw_order} -> {deduped}")
+        return migrated
+
     def _apply_plugin_config(
             self, config: Optional[Dict[str, Any]], reset_runtime: bool = False
     ) -> None:
@@ -492,6 +530,7 @@ class CloudSubscribe(_PluginBase):
                 logger.warning(f"未知平台下载策略：{policy}，已回退为阻止平台下载")
                 policy = "block"
             config["platform_download_policy"] = policy
+        config = self._migrate_search_config(config)
         if config != original_config:
             # 宿主仅在真正失败时返回 False，None 表示库中已是该配置（无需更新）。
             if self.update_config(config) is False:

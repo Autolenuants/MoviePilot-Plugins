@@ -15,8 +15,19 @@ from app.log import logger
 from app.schemas.types import MediaType
 
 from .media import tmdb_id_of
+from ..search.subs_filter import (
+    DEFAULT_ANIME_EXCLUDE_RE,
+    DEFAULT_CHINESE_RE,
+    DEFAULT_NO_SUBS_RE,
+)
+from ..search.types import KNOWN_RESOURCE_TYPES
 
 DEFAULT_AUTO_SUBSCRIBE_USERNAME = "网盘订阅助手"
+
+#: 1.8.0 之前的默认动漫排除正则（含集数跨度规则，会误杀整季合集）
+LEGACY_ANIME_EXCLUDE_RE = (
+    r"720[pP]|480[pP]|特别篇|特別篇|\b(?:SP|OVA|OAD)\d*|\b\d+\s*-\s*\d+\b"
+)
 
 
 class UIConfig:
@@ -153,7 +164,7 @@ class UIConfig:
             "timeout_slow_pool": 15,
             "timeout_slow_read": 300,
             "timeout_slow_write": 300,
-            "search_source_order": ["pansou"],
+            "search_source_order": ["mikan", "animegarden", "anibt"],
             "search_proxy": "",
             "search_proxy_username": "",
             "search_proxy_password": "",
@@ -440,9 +451,31 @@ class UIConfig:
         if not isinstance(target.get("animegarden_fansub_order"), list) or not target["animegarden_fansub_order"]:
             target["animegarden_fansub_order"] = list(default_fansub_order)
 
-        default_no_subs_re = r"无字幕|無字幕|无字版|偏字版|生肉|\b(?:unsubbed|no[ ._-]*subs?|subtitle[ ._-]*free)\b"
-        default_chinese_re = r"简[体體繁中]|簡[体體繁中]|繁[体體简簡中]|中[日英双雙文]|[简簡繁]日|\b(?:CHS|CHT|BIG5|GB|SC|TC|ZH|CHI|ZHO)(?:\b|_)"
-        default_exclude_re = r"720[pP]|480[pP]|特别篇|特別篇|\b(?:SP|OVA|OAD)\d*|\b\d+\s*-\s*\d+\b"
+        default_no_subs_re = DEFAULT_NO_SUBS_RE
+        default_chinese_re = DEFAULT_CHINESE_RE
+        default_exclude_re = DEFAULT_ANIME_EXCLUDE_RE
+
+        # 资源类型优先级只决定先后，不决定是否允许：补齐全部已知类型，
+        # 避免 magnet 等类型因未出现在列表里而在订阅搜索中被当成「不支持」丢弃。
+        raw_type_order = target.get("resource_type_order")
+        if not isinstance(raw_type_order, list):
+            raw_type_order = []
+        normalized_types: List[str] = []
+        for value in raw_type_order:
+            text = str(value or "").strip().lower()
+            if text and text not in normalized_types:
+                normalized_types.append(text)
+        for value in KNOWN_RESOURCE_TYPES:
+            if value not in normalized_types:
+                normalized_types.append(value)
+        target["resource_type_order"] = normalized_types
+
+        # 历史版本把「集数跨度」写进了默认排除正则，会把 01-13 这类整季合集聚全部误杀。
+        # 仅当配置仍是旧默认值时才替换，避免覆盖用户自定义规则。
+        for prefix in ("mikan", "animegarden", "anibt"):
+            key = f"{prefix}_exclude_re"
+            if str(target.get(key) or "").strip() == LEGACY_ANIME_EXCLUDE_RE:
+                target[key] = default_exclude_re
 
         if not target.get("mikan_no_subs_re"):
             target["mikan_no_subs_re"] = default_no_subs_re
@@ -457,6 +490,15 @@ class UIConfig:
             target["animegarden_chinese_re"] = default_chinese_re
         if not target.get("animegarden_exclude_re"):
             target["animegarden_exclude_re"] = default_exclude_re
+
+        if not isinstance(target.get("anibt_fansub_order"), list) or not target["anibt_fansub_order"]:
+            target["anibt_fansub_order"] = list(default_fansub_order)
+        if not target.get("anibt_no_subs_re"):
+            target["anibt_no_subs_re"] = default_no_subs_re
+        if not target.get("anibt_chinese_re"):
+            target["anibt_chinese_re"] = default_chinese_re
+        if not target.get("anibt_exclude_re"):
+            target["anibt_exclude_re"] = default_exclude_re
 
         if not str(target.get("cross_transfer_download_path") or "").strip():
             target["cross_transfer_download_path"] = "/tmp"

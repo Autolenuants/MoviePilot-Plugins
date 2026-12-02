@@ -1,7 +1,7 @@
 """AnimeGarden REST API 搜索客户端。
 
-Anime Garden 是动漫花园（dmhy.org）第三方镜像站以及动画 BT 资源聚合站。
-文档规范见：https://animes.garden/docs/api
+Anime Garden 是动漫花园（dmhy.org）的第三方聚合站，
+接口规范见 https://animes.garden/docs/api 。
 """
 
 from typing import Any, Dict, Iterable, List, Optional
@@ -18,16 +18,16 @@ from ...utils.http_client import (
 
 class AnimeGardenClientError(Exception):
     """AnimeGarden 客户端异常。"""
-    pass
 
 
 class AnimeGardenClient:
-    """AnimeGarden API 客户端，使用共享门控 RequestGate 与高级检索能力。"""
+    """AnimeGarden API 客户端，使用共享门控 RequestGate。"""
 
     _HEADERS = {
-        "User-Agent": "MoviePilot-CloudSubscribe-AnimeGarden/1.0",
+        "User-Agent": "MoviePilot-CloudSubscribe-AnimeGarden/2.0",
         "Accept": "application/json",
     }
+    _FRONTEND_HOSTS = {"animes.garden", "www.animes.garden"}
 
     def __init__(
             self,
@@ -37,9 +37,10 @@ class AnimeGardenClient:
             proxy: Optional[str] = None,
     ):
         raw_base = str(base_url or "https://api.animes.garden").strip().rstrip("/")
-        # 若用户输入网站前台地址 https://animes.garden，自动转为其官方 API 服务 https://api.animes.garden
-        if raw_base in {"https://animes.garden", "http://animes.garden"}:
-            raw_base = "https://api.animes.garden"
+        parsed = urlparse(raw_base)
+        # 用户填的是网站前台地址时自动换成官方 API 域名
+        if parsed.netloc in self._FRONTEND_HOSTS:
+            raw_base = f"{parsed.scheme or 'https'}://api.animes.garden"
         self.base_url = raw_base
         if urlparse(self.base_url).scheme not in {"http", "https"}:
             raise ValueError("AnimeGarden 服务地址必须为 HTTP(S)")
@@ -57,29 +58,23 @@ class AnimeGardenClient:
 
     def search(
             self,
-            keyword: Optional[str] = None,
-            include: Optional[Iterable[str]] = None,
-            exclude: Optional[Iterable[str]] = None,
+            keyword: str,
             page: int = 1,
-            page_size: int = 80,
+            page_size: int = 100,
+            exclude: Optional[Iterable[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """向 AnimeGarden API 发起搜索，支持关键词、高级排除。"""
-        query_params = [
+        """按关键词检索资源，返回归一化后的条目。"""
+        query_params: List[tuple] = [
             ("page", max(1, int(page or 1))),
-            ("pageSize", max(1, min(int(page_size or 80), 200))),
+            ("pageSize", max(1, min(int(page_size or 100), 200))),
         ]
-        if keyword:
-            query_params.append(("include", str(keyword).strip()))
-        if include:
-            for inc in include:
-                s = str(inc or "").strip()
-                if s and s != keyword:
-                    query_params.append(("include", s))
-        if exclude:
-            for exc in exclude:
-                s = str(exc or "").strip()
-                if s:
-                    query_params.append(("exclude", s))
+        text = str(keyword or "").strip()
+        if text:
+            query_params.append(("include", text))
+        for item in exclude or []:
+            value = str(item or "").strip()
+            if value:
+                query_params.append(("exclude", value))
 
         def _requester() -> Any:
             return requests.get(
@@ -99,11 +94,31 @@ class AnimeGardenClient:
                 initial_delay=0.8,
             )
             response.raise_for_status()
-            data = response.json()
-            if not isinstance(data, dict):
-                return []
-            resources = data.get("resources")
-            return resources if isinstance(resources, list) else []
+            payload = response.json()
         except Exception as exc:
             summary = request_error_summary(exc)
-            raise AnimeGardenClientError(f"请求 AnimeGarden 服务器失败：{summary}") from exc
+            raise AnimeGardenClientError(f"请求 AnimeGarden 失败：{summary}") from exc
+
+        resources = payload.get("resources") if isinstance(payload, dict) else None
+        if not isinstance(resources, list):
+            return []
+        return [self.normalize(row) for row in resources if isinstance(row, dict)]
+
+    @staticmethod
+    def normalize(row: Dict[str, Any]) -> Dict[str, Any]:
+        """把 API 条目转换成渠道无关的候选行。"""
+        fansub = row.get("fansub")
+        fansub_name = fansub.get("name") if isinstance(fansub, dict) else None
+        return {
+            "title": str(row.get("title") or "").strip(),
+            "url": str(row.get("magnet") or "").strip(),
+            "size": int(row.get("size") or 0),
+            "pubdate": str(row.get("createdAt") or ""),
+            "fansub": fansub_name,
+            "source_url": str(row.get("href") or ""),
+            "provider_data": {
+                "provider": str(row.get("provider") or ""),
+                "provider_id": str(row.get("providerId") or ""),
+                "category": str(row.get("type") or ""),
+            },
+        }

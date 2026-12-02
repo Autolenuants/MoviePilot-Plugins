@@ -15,6 +15,7 @@ from app.schemas.types import MediaType
 
 from .utils import extract_ed2k_filename, normalize_season
 from ...core import CloudDriveCapability, OwnerDelegator
+from ...search.scanner import ANIME_SOURCE_KEYS
 from ...search.subs_filter import anime_file_candidates
 from ...utils import MediaFileParser
 
@@ -2392,7 +2393,7 @@ class PostprocessService(OwnerDelegator):
                 if episode > 0:
                     target_episodes.append(episode)
             resource = item.get("resource") or {}
-            if resource.get("source") in {"mikan", "animegarden"}:
+            if resource.get("source") in ANIME_SOURCE_KEYS:
                 candidates = anime_file_candidates(
                     video_files,
                     resource.get("title") or "",

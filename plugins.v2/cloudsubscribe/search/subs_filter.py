@@ -1,13 +1,19 @@
-"""动漫资源公共处理模块。
+"""动漫资源的集数解析、合集判定、字幕组偏好与渠道排除规则。
 
-集中处理 Mikan、AnimeGarden 等动漫 BT 资源站点的集数解析、合集判定、
-字幕组优先级评分、中文字幕过滤以及各渠道独立的排除规则。
+本模块只处理「一条已确认属于目标作品的发布」的质量与形态判定，
+标题归属判定见 :mod:`matching`。
 """
 
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
-from .matching import extract_season, title_matches, title_without_season
+from .matching import (
+    extract_season,
+    is_movie_release,
+    release_titles,
+    title_matches,
+    title_without_season,
+)
 
 DEFAULT_FANSUB_ORDER = (
     r"LoliHouse", r"VCB-Studio", r"喵萌奶茶|Nekomoe", r"Nix-Raws", r"\bANI\b|ANi",
@@ -19,53 +25,89 @@ DEFAULT_FANSUB_ORDER = (
     r"\bNC-Raws\b", r"雪飘|FLsnow", r"幻樱|HYSub",
 )
 
-# 默认无字幕/生肉排除正则
+#: 默认无字幕/生肉排除正则
 DEFAULT_NO_SUBS_RE = r"无字幕|無字幕|无字版|無字版|生肉|\b(?:unsubbed|no[ ._-]*subs?|subtitle[ ._-]*free)\b"
 
-# 默认中文字幕匹配正则
-DEFAULT_CHINESE_RE = r"简[体體繁中]|簡[体體繁中]|繁[体體简簡中]|中[日英双雙文]|[简簡繁]日|\b(?:CHS|CHT|BIG5|GB|SC|TC|ZH|CHI|ZHO)(?:\b|_)"
+#: 默认中文字幕匹配正则
+DEFAULT_CHINESE_RE = (
+    r"简[体體繁中]|簡[体體繁中]|繁[体體简簡中]|中[日英双雙文]|[简簡繁]日|"
+    r"\b(?:CHS|CHT|BIG5|GB|SC|TC|ZH|CHI|ZHO)(?:\b|_)"
+)
 
-# 默认动漫排除规则（过滤 720p、480p、特别篇、集数跨度等低质量或不需要的内容）
-DEFAULT_ANIME_EXCLUDE_RE = r"720[pP]|480[pP]|特别篇|特別篇|\b(?:SP|OVA|OAD)\d*|\b\d+\s*-\s*\d+\b"
+#: 默认动漫排除规则。
+#: 注意：这里不再包含 ``\d+-\d+`` 这类集数跨度规则——
+#: 完整季度的合集会写成 ``01-13``、``BD-BOX 1-13``，旧规则会把它们全部误杀。
+DEFAULT_ANIME_EXCLUDE_RE = (
+    r"720[pP]|480[pP]|576[pP]|360[pP]|[xX](?:360|480|576|720)\b|"
+    r"特别篇|特別篇|(?<![A-Za-z])(?:SP|OVA|OAD)(?![A-Za-z])"
+)
 
+#: 1.8.0 之前默认排除正则里的「集数跨度」片段，会把 01-13 这类整季合集聚误杀。
+_LEGACY_SPAN_FRAGMENT = r"|\b\d+\s*-\s*\d+\b"
+
+_SPECIAL_CORE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:OVA|OAD|SP|EX)(?=[\W_\d]|$)|S00E|特别篇|特別篇", re.I
+)
+_SPECIAL_BRACKET_RE = re.compile(r"^(?:OVA|OAD|SP|EX|特别篇|特別篇)$", re.I)
+_BRACKET_RE = re.compile(r"[\[【]([^\]】]*)[\]】]")
 _TECHNICAL_TAG_RE = re.compile(
-    r"^(?:4K|2160[pP]|1080[pP]|720[pP]|480[pP]|WEB(?:-?DL|-?Rip)?|BD(?:-?Rip)?|BDRip|MKV|MP4|HEVC.*|AVC.*|x264.*|x265.*|H\.?264.*|H\.?265.*|\d+bit.*|AAC.*|FLAC.*|RAW.*|\d{1,4}|\d{4}|S\d+|EP?\d+)$",
+    r"^(?:4K|2160[pP]|1080[pP]|720[pP]|480[pP]|WEB(?:-?DL|-?Rip)?|BD(?:-?Rip)?|BDRip|MKV|MP4|"
+    r"HEVC.*|AVC.*|x264.*|x265.*|H\.?264.*|H\.?265.*|\d+bit.*|AAC.*|FLAC.*|RAW.*|"
+    r"\d{1,4}|\d{4}|S\d+|EP?\d+)$",
     re.I,
 )
+#: 括号内的集数区间，如 ``[01-13]``、``[EP01~13]``、``[01-13合集]``
+_BRACKET_RANGE_RE = re.compile(
+    r"\[\s*(?:EP|E)?\s*0*(\d{1,3})\s*[-~～–—至到]\s*(?:EP|E)?\s*0*(\d{1,3})(?:v\d)?\s*[^\]]*\]",
+    re.I,
+)
+#: 裸集数区间，如 ``S01 | 01-13``、``BD-BOX 1-13``、``01-13``
+_BARE_RANGE_RE = re.compile(r"(?<![\dxX])(\d{1,3})\s*[-~～–—]\s*(\d{1,3})(?![\dxXpPiI])")
+_ALL_RANGE_RE = re.compile(
+    r"(?:\[|[\s\-_(（])全\s*0*(\d{1,3})\s*[话話集](?:\]|[\s\-_)）]|$)", re.I
+)
+_BRACKET_EPISODE_RE = re.compile(
+    r"\[\s*(?:EP|E)?\s*0*(\d{1,2})(?:\s*[-~～]\s*0*(\d{1,2}))?(?:v\d)?\s*\]", re.I
+)
+_DASH_EPISODE_RE = re.compile(r"\s-\s0*(\d{1,3})(?:v\d)?(?=\s|\[|\(|$)", re.I)
+_CN_EPISODE_RE = re.compile(r"第\s*0*(\d{1,3})\s*[话話集]", re.I)
 
 
 def extract_fansub_from_title(title: str) -> Optional[str]:
-    """从动漫资源标题前缀方括号中提取字幕组名称（公共方法）。"""
+    """从动漫资源标题前缀方括号中提取字幕组名称。"""
     if not title:
         return None
-    brackets = re.findall(r"\[([^\]]+)\]|【([^】]+)】", str(title).strip())
-    candidates = [b[0] or b[1] for b in brackets]
-    for name in candidates:
-        cleaned = name.strip()
-        if not cleaned:
-            continue
-        if _TECHNICAL_TAG_RE.match(cleaned):
+    for segment in _BRACKET_RE.findall(str(title).strip()):
+        cleaned = str(segment or "").strip()
+        if not cleaned or _TECHNICAL_TAG_RE.match(cleaned):
             continue
         return cleaned
     return None
 
 
 def is_special_release(title: str) -> bool:
-    """判定是否为特别篇、SP、OVA 等非正片季度资源。"""
-    return bool(
-        re.search(
-            r"(?<![A-Za-z0-9])(?:OVA|OAD|SP|EX)(?=[\W_\d]|$)|S00E|特别篇|特別篇",
-            str(title or ""),
-            re.I,
-        )
-    )
+    """判定是否为特别篇、SP、OVA、OAD 等非正片季度资源。
+
+    只在「片名正文」与「独立成段的方括号标签」中判定，避免把
+    ``[S1-S2 + OVA&OAD Fin]`` 这类合集说明误当成特别篇。
+    """
+    raw = str(title or "")
+    if not raw:
+        return False
+    for segment in _BRACKET_RE.findall(raw):
+        segment = str(segment or "").strip()
+        if segment and _SPECIAL_BRACKET_RE.match(segment):
+            return True
+    core = _BRACKET_RE.sub(" ", raw)
+    return bool(_SPECIAL_CORE_RE.search(core))
 
 
 def special_episodes(title: str) -> List[int]:
     """提取 S00 特别篇集数。"""
     found = set()
     for match in re.finditer(
-            r"(?<![A-Za-z0-9])(?:S00E|OVA|OAD|SP|EX)[ ._-]*0*(\d{1,3})|(?:特别篇|特別篇)[ ._-]*0*(\d{1,3})",
+            r"(?<![A-Za-z0-9])(?:S00E|OVA|OAD|SP|EX)[ ._-]*0*(\d{1,3})"
+            r"|(?:特别篇|特別篇)[ ._-]*0*(\d{1,3})",
             str(title or ""),
             re.I,
     ):
@@ -82,19 +124,100 @@ def release_season_matches(title: str, season: Optional[int]) -> bool:
     return not is_special_release(title)
 
 
+def _range_episodes(title: str) -> List[int]:
+    """从标题中解析「一整个区间」的集号，返回空列表表示不是区间资源。"""
+    episodes = set()
+
+    for start, end in _BRACKET_RANGE_RE.findall(title):
+        first, last = int(start), int(end)
+        if 0 < first <= last <= 999 and (last - first) <= 200:
+            episodes.update(range(first, last + 1))
+
+    if not episodes:
+        for total in _ALL_RANGE_RE.findall(title):
+            val = int(total)
+            if 0 < val <= 200:
+                episodes.update(range(1, val + 1))
+
+    if not episodes:
+        # 裸区间：只接受「看起来就是季度/合集跨度」的写法，
+        # 排除分辨率、年份跨度（2010-2011）、编码版本（x264-10bit）等噪声。
+        for start, end in _BARE_RANGE_RE.findall(title):
+            first, last = int(start), int(end)
+            if not (0 < first < last <= 999):
+                continue
+            if (last - first) > 200:
+                continue
+            if len(start) == 4 and len(end) == 4:
+                continue
+            episodes.update(range(first, last + 1))
+            break
+
+    return sorted(episodes)
+
+
+def release_episodes(title: str, season: Optional[int] = None) -> List[int]:
+    """从标题中提取显式集数，支持单集、双集、区间与完结合集。"""
+    title_str = str(title or "")
+    if season == 0:
+        return special_episodes(title_str)
+    if is_special_release(title_str):
+        return []
+
+    ranged = _range_episodes(title_str)
+    if ranged:
+        return ranged
+
+    episodes = set()
+    for start, end in _BRACKET_EPISODE_RE.findall(title_str):
+        first, last = int(start), int(end or start)
+        if 0 < first <= last <= 999:
+            episodes.update(range(first, last + 1))
+    if not episodes:
+        for number in _DASH_EPISODE_RE.findall(title_str):
+            val = int(number)
+            if 0 < val <= 999:
+                episodes.add(val)
+    if not episodes:
+        for number in _CN_EPISODE_RE.findall(title_str):
+            val = int(number)
+            if 0 < val <= 999:
+                episodes.add(val)
+    return sorted(episodes)
+
+
+def is_pack_release(title: str, episodes: Optional[List[int]] = None) -> bool:
+    """判定是否为动漫完结合集或批量资源包。"""
+    if episodes and len(episodes) > 1:
+        return True
+    title_str = str(title or "")
+    if re.search(
+            r"合集|全集|全\s*\d+\s*[话話集]|\bComplete\b|\bPack\b|BD-?BOX|"
+            r"\[\s*0*\d{1,3}\s*[-~～–—至到]\s*0*\d{1,3}[^\]]*\]",
+            title_str,
+            re.I,
+    ):
+        return True
+    return False
+
+
+def sanitize_exclude_re(expression: Any) -> str:
+    """剔除历史默认规则里的集数跨度片段，防止整季合集被误判为排除项。"""
+    text = str(expression or "")
+    if not text:
+        return ""
+    while _LEGACY_SPAN_FRAGMENT in text:
+        text = text.replace(_LEGACY_SPAN_FRAGMENT, "")
+    return text.strip()
+
+
 def anime_is_excluded(
         title: str,
         config: Optional[Dict[str, Any]] = None,
         prefix: str = "mikan",
         exclude_re: Optional[Any] = None,
 ) -> bool:
-    """检查标题是否匹配渠道独立的动漫排除规则。
-
-    :param title: 资源标题
-    :param config: 渠道配置字典（兼容旧格式）
-    :param prefix: 渠道配置项前缀，如 'mikan' 或 'animegarden'
-    :param exclude_re: 直接传入的排除正则（优先于 config）
-    """
+    """检查标题是否匹配渠道独立的动漫排除规则。"""
     if not title:
         return False
     cfg = config or {}
@@ -112,26 +235,19 @@ def anime_is_excluded(
         )
     )
     if target_season == 0 and pattern == DEFAULT_ANIME_EXCLUDE_RE:
-        pattern = r"720[pP]|480[pP]"
-    # 若是合法完结合集/打包资源，剥离其自身的合集范围标签（如 [01-12 合集]），避免被 \d-\d 等跨度规则误排除
-    check_title = title
-    if is_pack_release(title):
-        check_title = re.sub(
-            r"\[(?:EP|E)?\s*0*\d{1,3}\s*[-~～–—至到]\s*(?:EP|E)?\s*0*\d{1,3}(?:v\d)?"
-            r"(?:\s*(?:合集|全集|Fin|End|完|话|話|集|\+SP|\+OVA))?[^\]]*\]",
-            "",
-            check_title,
-            flags=re.I,
-        )
+        pattern = r"720[pP]|480[pP]|576[pP]|360[pP]"
+
+    if isinstance(pattern, str):
+        pattern = sanitize_exclude_re(pattern)
 
     if isinstance(pattern, (list, tuple)):
         for item in pattern:
-            s = str(item or "").strip()
-            if s and re.search(s, check_title, re.I):
+            expr = str(item or "").strip()
+            if expr and re.search(expr, title, re.I):
                 return True
         return False
-    pattern_str = str(pattern or "").strip()
-    if pattern_str and re.search(pattern_str, check_title, re.I):
+    expr = str(pattern or "").strip()
+    if expr and re.search(expr, title, re.I):
         return True
     return False
 
@@ -148,16 +264,13 @@ def fansub_priority(
     """计算资源的字幕组优先级分数。
 
     返回 None 表示拒绝（无字幕/生肉/非中文字幕/命中排除规则）；整数值越大优先级越高。
-    选择的顺序即优先级：排在前面的字幕组分数更高，且支持各渠道单独配置过滤。
     """
     title = str(title or "")
     cfg = config or {}
 
-    # 1. 优先检查渠道排除规则（如 720p、特别篇等）
     if anime_is_excluded(title, config=cfg, prefix=prefix, exclude_re=exclude_re):
         return None
 
-    # 2. 检查生肉与无字幕
     exclude_pattern = (
         no_subs_re
         if no_subs_re is not None
@@ -182,12 +295,8 @@ def fansub_priority(
     ):
         return None
 
-    tags = " ".join(
-        left or right
-        for left, right in re.findall(r"\[([^\]]+)\]|【([^】]+)】", title)
-    )
+    tags = " ".join(_BRACKET_RE.findall(title))
 
-    # 3. 优先读取渠道配置的优先级顺序列表（选择的顺序就是优先级）
     raw_order = (
         fansub_order
         if fansub_order is not None
@@ -211,14 +320,17 @@ def fansub_priority(
             if re.search(pattern, tags, re.I) or re.search(pattern, title, re.I):
                 return max(100, 1000 - index * 10)
 
-    # 5. 默认常用字幕组顺序匹配
     for index, pattern in enumerate(DEFAULT_FANSUB_ORDER):
         if re.search(pattern, tags, re.I) or re.search(pattern, title, re.I):
             return max(100, 1000 - index * 10)
 
-    # 6. 其他具名中文字幕组兜底
     if re.search(r"[^\s\[\]]{2,}(?:字幕组|字幕組|字幕社|字幕屋)", tags):
         return 50
+
+    # 兜底：标题带具名字幕组前缀（已通过中文字幕校验）即接受，仅排在已知组之后，
+    # 避免像 7³ACG、野生菌、LoliHouse 新组这类未收录的组被整条丢弃。
+    if extract_fansub_from_title(title):
+        return 40
     return None
 
 
@@ -232,14 +344,21 @@ def filter_fansubs(
         no_subs_re: Optional[str] = None,
         chinese_re: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """按字幕组偏好策略与渠道排除规则过滤候选资源，并附加 fansub_priority 权重。
+    """按字幕组偏好与渠道排除规则过滤候选，并附加 ``fansub_priority`` 权重。
 
-    :param strict: 为 True 时（自动下载），严格过滤排除项与生肉；为 False 时（资源列表/测试），不丢弃资源，仅标记权重排序。
+    :param strict: True（自动下载）严格丢弃排除项与生肉；False（资源列表/测试）只排序不丢弃。
     """
     accepted = []
     for resource in resources:
+        # filter_title 用于「渠道已给出结构化字幕信息」的场景，
+        # 只参与生肉/中文字幕判定，不影响展示标题。
+        title = (
+                resource.get("filter_title")
+                or resource.get("title")
+                or resource.get("name")
+        )
         priority = fansub_priority(
-            resource.get("title") or resource.get("name"),
+            title,
             config=config,
             prefix=prefix,
             fansub_order=fansub_order,
@@ -251,114 +370,25 @@ def filter_fansubs(
             accepted.append({**resource, "fansub_priority": priority})
         elif not strict:
             accepted.append({**resource, "fansub_priority": 10})
-    return sorted(accepted, key=lambda item: -item["fansub_priority"])
+    return sort_candidates(accepted)
 
 
-def release_titles(title: str) -> List[str]:
-    text = str(title or "").strip()
-    clean = re.sub(r"^(?:\s*\[[^\]]*\]\s*)+", "", text)
-    clean = re.sub(r"\.(?:mkv|mp4|avi|ts|m2ts)$", "", clean, flags=re.I)
-    clean = re.split(r"\s*\[|\s+-\s+\d|\s+\(\d{2}", clean, maxsplit=1)[0]
-    if clean.strip():
-        return [part.strip() for part in clean.split(" / ") if part.strip()]
-    names = []
-    for tag in re.findall(r"\[([^\]]+)\]", text)[1:]:
-        tag = tag.strip()
-        if not tag or _TECHNICAL_TAG_RE.fullmatch(tag):
-            continue
-        if re.search(r"新番|字幕|汉化|漢化|简中|繁中|简体|繁体|內嵌|内嵌|内封|內封", tag):
-            continue
-        if re.fullmatch(r"(?:CHS|CHT|BIG5|GB|SC|TC|ZH|CHI|ZHO|JPN|ENG)(?:[&+ /].*)?|\d+(?:v\d+)?|\d+[-~～]\d+.*", tag,
-                        re.I):
-            continue
-        names.extend(part.strip() for part in tag.split(" / ") if part.strip())
-    return names
-
-
-def release_matches(
-        title: str,
-        expected: List[str],
-        season: Optional[int],
-        fuzzy: bool = True,
-) -> bool:
-    """验证资源标题是否与预期媒体标题及季度匹配。"""
-    explicit_season = extract_season(title)
-    if explicit_season and season and explicit_season != season:
-        return False
-    if season and season > 1 and not explicit_season:
-        return False
-    parts = release_titles(title)
-    if any(title_matches(part, expected) for part in parts):
-        return True
-
-    # 弹性别名与子串匹配（解决前缀如 Re:、篇章副标题如 冰结之绊/袭来篇、或者用户输入核心词匹配完整片名）
-    if fuzzy and expected:
-        for exp in expected:
-            exp_clean = title_without_season(exp)
-            if not exp_clean or len(exp_clean) < 2:
-                continue
-            for part in parts:
-                part_clean = title_without_season(part)
-                if exp_clean in part_clean or part_clean in exp_clean:
-                    return True
-    return False
-
-
-def release_episodes(title: str, season: Optional[int] = None) -> List[int]:
-    """从标题中提取显式集数，严格排除分辨率、年份等伪集数标签，支持完结合集与范围。"""
-    title_str = str(title or "")
-    if season == 0:
-        return special_episodes(title_str)
-    if is_special_release(title_str):
-        return []
-    range_matches = re.findall(
-        r"\[(?:EP|E)?\s*0*(\d{1,3})\s*[-~～–—至到]\s*(?:EP|E)?\s*0*(\d{1,3})(?:v\d)?"
-        r"(?:\s*(?:合集|全集|Fin|End|完|话|話|集|\+SP|\+OVA))?[^\]]*\]",
-        title_str,
-        re.I,
+def sort_candidates(resources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """按「目标集覆盖 → 季度贴合度 → 字幕组优先级 → 集数完整度」稳定排序。"""
+    return sorted(
+        resources,
+        key=lambda item: (
+            int(item.get("coverage_rank") if item.get("coverage_rank") is not None else 1),
+            -int(item.get("season_alignment") or 0),
+            -int(item.get("fansub_priority") or 0),
+            -len(item.get("episodes") or []),
+        ),
     )
-    episodes = set()
-    for start, end in range_matches:
-        first = int(start)
-        last = int(end or start)
-        if 0 < first <= last <= 999 and (last - first) <= 200:
-            episodes.update(range(first, last + 1))
-
-    # 2. 匹配 [全12话], - 全12话, (全12集) 形式
-    if not episodes:
-        all_matches = re.findall(
-            r"(?:\[|[\s\-_(（])全\s*0*(\d{1,3})\s*[话話集](?:\]|[\s\-_)）]|$)",
-            title_str,
-            re.I,
-        )
-        for total in all_matches:
-            val = int(total)
-            if 0 < val <= 200:
-                episodes.update(range(1, val + 1))
-
-    # 3. 匹配普通单集/双集标签如 [01], [01-02], [EP01]
-    if not episodes:
-        matches = re.findall(r"\[(?:EP|E)?\s*0*(\d{1,2})(?:\s*[-~]\s*0*(\d{1,2}))?(?:v\d)?\]", title_str, re.I)
-        if not matches:
-            matches = re.findall(r"\s-\s(\d{1,2})(?:v\d)?(?=\s|\[|$)", title_str, re.I)
-            matches = [(number, "") for number in matches]
-        for start, end in matches:
-            first = int(start)
-            last = int(end or start)
-            if 0 < first <= last <= 99:
-                episodes.update(range(first, last + 1))
-    return sorted(episodes)
 
 
-def is_pack_release(title: str, episodes: Optional[List[int]] = None) -> bool:
-    """判定是否为动漫完结合集或批量资源包。"""
-    if episodes and len(episodes) > 1:
-        return True
-    title_str = str(title or "")
-    if re.search(r"合集|全集|全\s*\d+\s*[话話集]|\bComplete\b|\bPack\b|\[0*\d+\s*[-~～–—至到]\s*0*\d+[^\]]*\]",
-                 title_str, re.I):
-        return True
-    return False
+def release_titles_of(title: str) -> List[str]:
+    """兼容旧调用：返回发布标题中的作品名候选。"""
+    return release_titles(title)
 
 
 def anime_file_candidates(
@@ -369,7 +399,7 @@ def anime_file_candidates(
         config: Optional[Dict[str, Any]] = None,
         prefix: str = "mikan",
 ) -> Dict[int, List[Dict[str, Any]]]:
-    """利用已匹配发布的双语名称精确匹配文件候选。"""
+    """利用已匹配发布的双语名称精确匹配种子内的文件候选。"""
     aliases = release_titles(release_title)
     aliases += [
         re.sub(r"\s+The Animation$", "", name, flags=re.I)
@@ -386,7 +416,15 @@ def anime_file_candidates(
                 len(episodes) != 1
                 or episodes[0] not in candidates
                 or fansub_priority(name, config=config, prefix=prefix) is None
-                or not release_matches(name, aliases, season)
+        ):
+            continue
+        parts = release_titles(name)
+        if not any(
+                title_matches(part, aliases)
+                or title_without_season(alias) in title_without_season(part)
+                for part in parts
+                for alias in aliases
+                if len(title_without_season(alias)) >= 2
         ):
             continue
         candidates[episodes[0]].append(file)
@@ -405,7 +443,7 @@ def build_anime_candidate(
     """统一构建动漫磁力候选资源字典。"""
     title_str = str(title or "").strip()
     magnet_str = str(magnet or "").strip()
-    episodes = release_episodes(title_str)
+    episodes = release_episodes(title_str, season)
     candidate = {
         "title": title_str,
         "name": title_str,
