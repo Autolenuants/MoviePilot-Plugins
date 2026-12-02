@@ -1812,13 +1812,20 @@ watch(
   ([provider, crossTransfer, drives], [previousProvider, previousCrossTransfer, previousDrives]) => {
     if (provider === previousProvider && crossTransfer === previousCrossTransfer && drives === previousDrives) return
     const supported = new Set(createResourceTypeItems(options, config).map((item) => item.value))
-    const order = (config.resource_type_order || []).filter((value) => supported.has(value))
+    // 选项尚未加载时 supported 为空，此时过滤会把整张优先级表清空，
+    // 直接返回等下一轮 options 到位后再处理。
+    if (!supported.size) return
+    const current = Array.isArray(config.resource_type_order) ? config.resource_type_order : []
+    const order = current.filter((value) => supported.has(value))
     // 切换目标网盘后需并入优先级（缺失置顶），否则仍按旧网盘优先级取候选
     const targetDrive = String(provider || "").toLowerCase()
     if (provider !== previousProvider && targetDrive && supported.has(targetDrive) && !order.includes(targetDrive)) {
       order.unshift(targetDrive)
     }
-    config.resource_type_order = order
+    // 内容没变就不写回，避免仅打开配置页也触发保存
+    if (order.length !== current.length || order.some((value, index) => value !== current[index])) {
+      config.resource_type_order = order
+    }
   },
 )
 </script>

@@ -98,7 +98,7 @@ export function useMediaDetail({ api, pluginId, pluginConfig, showMessage }) {
   const currentChannelResourceTabs = computed(() => {
     const list = currentChannelResources.value
     const channel = String(activeChannelTab.value || "").toLowerCase()
-    const isAnimeBtChannel = channel === "mikan" || channel === "animegarden"
+    const isAnimeBtChannel = channel === "mikan" || channel === "animegarden" || channel === "anibt"
 
     if (isAnimeBtChannel) {
       if (!list.length) return []
@@ -164,7 +164,7 @@ export function useMediaDetail({ api, pluginId, pluginConfig, showMessage }) {
       : availableTabs[0]?.value || ""
 
     const channel = String(activeChannelTab.value || "").toLowerCase()
-    const isAnimeBtChannel = channel === "mikan" || channel === "animegarden"
+    const isAnimeBtChannel = channel === "mikan" || channel === "animegarden" || channel === "anibt"
 
     let tabFiltered = list
     if (isAnimeBtChannel) {

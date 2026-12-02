@@ -11,6 +11,12 @@ from app.log import logger
 
 from ..core.definitions import SearchSourceDefinition
 
+#: 本插件只维护这三个动漫搜索渠道，其余历史渠道目录即使残留也不会被注册。
+SUPPORTED_SOURCES: tuple[str, ...] = ("mikan", "animegarden", "anibt")
+
+#: 纯动漫渠道：非动漫媒体类型下不参与检索
+ANIME_SOURCE_KEYS: frozenset[str] = frozenset(SUPPORTED_SOURCES)
+
 
 class SearchSourceRegistry:
     """搜索渠道注册中心：负责自动发现各渠道的自描述规范与组装。"""
@@ -28,31 +34,34 @@ class SearchSourceRegistry:
 
     @classmethod
     def discover(cls) -> Dict[str, Type[SearchSourceDefinition]]:
-        """动态扫描 search 目录下所有子包，自动发现实现了 SearchSourceDefinition 的类。"""
+        """扫描 search 目录下受支持的子包，自动发现渠道定义。"""
         if cls._scanned:
             return cls._definitions
 
         package_dir = Path(__file__).resolve().parent
-        for item in package_dir.iterdir():
-            if item.is_dir() and not item.name.startswith(("_", ".")):
-                module_name = f"{__package__}.{item.name}"
-                for target_mod in (f"{module_name}.definition", module_name):
-                    found = False
-                    try:
-                        mod = importlib.import_module(target_mod)
-                        for _, attr in inspect.getmembers(mod, inspect.isclass):
-                            if (
-                                    issubclass(attr, SearchSourceDefinition)
-                                    and attr is not SearchSourceDefinition
-                                    and getattr(attr, "id", None)
-                            ):
-                                cls._definitions[attr.id] = attr
-                                found = True
-                    except Exception as error:
-                        logger.warning(f"加载搜索渠道定义失败：{target_mod}：{error}")
-                        continue
-                    if found:
-                        break
+        for name in SUPPORTED_SOURCES:
+            item = package_dir / name
+            if not item.is_dir():
+                logger.warning(f"搜索渠道目录缺失，已跳过：{name}")
+                continue
+            module_name = f"{__package__}.{name}"
+            for target_mod in (f"{module_name}.definition", module_name):
+                found = False
+                try:
+                    module = importlib.import_module(target_mod)
+                except Exception as error:
+                    logger.warning(f"加载搜索渠道定义失败：{target_mod}：{error}")
+                    continue
+                for _, attr in inspect.getmembers(module, inspect.isclass):
+                    if (
+                            issubclass(attr, SearchSourceDefinition)
+                            and attr is not SearchSourceDefinition
+                            and getattr(attr, "id", None)
+                    ):
+                        cls._definitions[attr.id] = attr
+                        found = True
+                if found:
+                    break
 
         cls._scanned = True
         cls._ordered_definitions = None
@@ -86,18 +95,17 @@ class SearchSourceRegistry:
         """生成所有渠道的动态表单元数据，直接下发给前端进行自适应渲染。"""
         schemas = []
         for def_cls in cls.get_definitions():
-            subtab = {
-                "value": def_cls.id,
-                "title": def_cls.name,
-                "icon": def_cls.icon,
-            }
-            groups = [g.to_dict() for g in def_cls.get_config_groups(context)]
             schemas.append({
                 "id": def_cls.id,
-                "subtab": subtab,
-                "groups": groups,
+                "subtab": {
+                    "value": def_cls.id,
+                    "title": def_cls.name,
+                    "icon": def_cls.icon,
+                },
+                "groups": [g.to_dict() for g in def_cls.get_config_groups(context)],
             })
         return schemas
+
 
 def get_search_source_definitions() -> List[Type[SearchSourceDefinition]]:
     """获取所有已发现的搜索渠道定义列表。"""

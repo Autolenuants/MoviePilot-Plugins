@@ -112,6 +112,12 @@ RESOURCE_TYPE_ORDER = (
     "baidu", "ed2k", "magnet",
 )
 SUPPORTED_RESOURCE_TYPES = frozenset(RESOURCE_TYPE_ORDER)
+
+#: 全部已知资源类型（含未进入默认优先级表的类型，如 ``torrent``）。
+#: 用于「优先级列表只决定先后、不决定是否允许」的兜底补齐。
+KNOWN_RESOURCE_TYPES = tuple(RESOURCE_TYPE_ORDER) + tuple(
+    key for key in _RESOURCE_TYPE_META if key not in RESOURCE_TYPE_ORDER
+)
 RESOURCE_TYPE_PRIORITY = {
     resource_type: index
     for index, resource_type in enumerate(RESOURCE_TYPE_ORDER)

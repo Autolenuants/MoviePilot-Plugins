@@ -25,28 +25,20 @@ from ...core import (
     resolve_component,
 )
 from ...core.media import is_subscribe_best_version, tmdb_id_of
-from ...search.dian115 import Dian115SearchService
-from ...search.hdhaven import HDHavenSearchService
-from ...search.hdhive import HDHiveSearchService
 from ...search.matching import (
     is_anime_media,
     missing_episode_coverage,
     positive_ints,
     resource_preview_episodes,
 )
-from ...search.mikan.service import filter_fansubs
-from ...search.pansou import PanSouSearchService
 from ...search.registry import create_search_registry
-from ...search.scanner import SearchSourceRegistry
-from ...search.types import normalize_resource_type
+from ...search.scanner import ANIME_SOURCE_KEYS, SearchSourceRegistry
+from ...search.subs_filter import filter_fansubs
+from ...search.types import KNOWN_RESOURCE_TYPES, normalize_resource_type
 from ...utils.cache import create_platform_ttl_cache
 from ...utils.http_client import RequestGateCooldown
 
 _COMPONENT_TYPES = (
-    HDHiveSearchService,
-    Dian115SearchService,
-    HDHavenSearchService,
-    PanSouSearchService,
     PlatformRuleService,
 )
 
@@ -95,17 +87,13 @@ class SearchHandler:
 
         anime_pack_preferred = get_val("anime_pack_preferred", True)
         self._anime_pack_preferred = bool(anime_pack_preferred)
-        resource_type_order = list(
-            get_val("resource_type_order") or ["115", "ed2k"]
+        resource_type_order = self._normalize_resource_type_order(
+            get_val("resource_type_order"), get_val("cloud_drive")
         )
-        # 与插件配置归一化一致：目标网盘缺失则置顶
-        target_drive = str(get_val("cloud_drive") or "").strip().lower()
-        if target_drive and target_drive not in resource_type_order:
-            resource_type_order.insert(0, target_drive)
         self._resource_type_order_config = resource_type_order
-        self._resource_type_order_map = {}
-        for index, value in enumerate(self._resource_type_order_config):
-            self._resource_type_order_map.setdefault(value, index)
+        self._resource_type_order_map = {
+            value: index for index, value in enumerate(resource_type_order)
+        }
 
         self._search_source_order = get_val("search_source_order", []) or []
         self._search_proxy = get_val("search_proxy")
@@ -193,6 +181,29 @@ class SearchHandler:
             logger.warning(f"读取搜索停止状态失败：{error}")
             return False
 
+    @staticmethod
+    def _normalize_resource_type_order(
+            raw_order: Any, target_drive: Any
+    ) -> List[str]:
+        """归一化资源类型优先级列表。
+
+        列表只决定**先后顺序**，不决定「允许哪些类型」：未列出的已知类型会补到末尾。
+        历史版本会把缺失的已知类型（尤其是 ``magnet``）当成「不支持的类型」直接丢弃，
+        表现为「资源大厅手动搜索有结果、订阅搜索全部 0 结果」。
+        """
+        order: List[str] = []
+        for value in list(raw_order or []):
+            text = str(value or "").strip().lower()
+            if text and text not in order:
+                order.append(text)
+        drive = str(target_drive or "").strip().lower()
+        if drive and drive not in order:
+            order.insert(0, drive)
+        for value in KNOWN_RESOURCE_TYPES:
+            if value not in order:
+                order.append(value)
+        return order
+
     def _get_source_search_timeout(self, source: str) -> float:
         """获取指定搜索渠道的超时时间（秒）。"""
         source = str(source or "").strip().lower()
@@ -203,7 +214,7 @@ class SearchHandler:
         available_set = {
             provider.key for provider in self._search_registry.available()
         }
-        anime_only_sources = {"mikan", "animegarden"}
+        anime_only_sources = ANIME_SOURCE_KEYS
         return [
             source for source in self._search_source_order
             if source in available_set
@@ -242,7 +253,7 @@ class SearchHandler:
             if s not in merged_order:
                 merged_order.append(s)
 
-        anime_sources = {"mikan", "animegarden"}
+        anime_sources = ANIME_SOURCE_KEYS
         if is_anime is None and mediainfo:
             is_anime = is_anime_media(mediainfo)
 
@@ -530,12 +541,6 @@ class SearchHandler:
         """释放搜索客户端。"""
         for provider in self._providers_with(SearchCapability.LIFECYCLE):
             provider.close()
-        if (
-                release_cache
-                and self._hdhive_client
-                and hasattr(self._hdhive_client, "close")
-        ):
-            self._hdhive_client.close()
 
     def configure_point_storage(self, get_data, save_data) -> None:
         """为所有积分搜索渠道配置持久化读写。"""
@@ -616,7 +621,7 @@ class SearchHandler:
             target_episodes: Optional[List[int]],
             apply_platform_rules: bool,
     ) -> List[Dict]:
-        if is_anime_media(mediainfo) and source in ("mikan", "animegarden"):
+        if is_anime_media(mediainfo) and source in ANIME_SOURCE_KEYS:
             before = len(results)
             prefix = source
 
@@ -740,7 +745,7 @@ class SearchHandler:
         source = str(source or "").strip().lower()
         if self._stop_requested():
             return []
-        if source in {"mikan", "animegarden"} and not is_anime_media(mediainfo):
+        if source in ANIME_SOURCE_KEYS and not is_anime_media(mediainfo):
             logger.debug(
                 f"[{self._search_label(mediainfo, media_type, season)}][{source.upper()}] 媒体非动漫类型，跳过检索")
             return []
@@ -757,7 +762,7 @@ class SearchHandler:
             self._get_cached_results(cache_key, source, search_label)
             if (provider.policy.cacheable and not force_refresh) else None
         )
-        is_anime_source = source in {"mikan", "animegarden"}
+        is_anime_source = source in ANIME_SOURCE_KEYS
         is_list_mode = not apply_platform_rules
         actual_result_limit = None if (is_anime_source and is_list_mode) else result_limit
         if results is not None:
@@ -1308,10 +1313,6 @@ class SearchHandler:
                 + "，".join(details)
             )
         return [item for _, item in prepared]
-
-    def _hdhive_update_sort_key(self, resource: Dict[str, Any]) -> tuple:
-        """HDHive 最新更新时间优先，其余规则作为稳定的次级顺序。"""
-        return (-self._resource_timestamp(resource.get("update_time")),)
 
     def search_resources(
             self,

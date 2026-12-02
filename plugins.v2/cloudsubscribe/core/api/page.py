@@ -402,7 +402,7 @@ class PageApi(OwnerDelegator):
             "manual": "subscriptions",
         }.get(normalized_scope, normalized_scope)
         if normalized_scope not in {
-            "base", "subscriptions", "drive", "search", "pansou", "notify", "checkin"
+            "base", "subscriptions", "drive", "search", "notify", "checkin"
         }:
             return {"success": False, "message": "未知的配置选项范围"}
         cache_key = f"instance:{id(self)}:{normalized_scope}"
@@ -420,17 +420,6 @@ class PageApi(OwnerDelegator):
                     "checkin_schemas": get_checkin_schemas(),
                 },
             }
-            _UI_OPTIONS_CACHE.set(cache_key, copy.deepcopy(result))
-            return result
-
-        if normalized_scope == "pansou":
-            from ...search.pansou.definition import PanSouSourceDefinition
-            plugin_cfg = self._get_plugin_config()
-            pansou_options = PanSouSourceDefinition.get_dynamic_options(
-                plugin_cfg,
-                {"proxy": getattr(self, "_search_proxy", None) or plugin_cfg.get("search_proxy")},
-            )
-            result = {"success": True, "data": {"pansou": pansou_options}}
             _UI_OPTIONS_CACHE.set(cache_key, copy.deepcopy(result))
             return result
 
@@ -604,12 +593,6 @@ class PageApi(OwnerDelegator):
                     "error": f"配置并保存 {def_cls.name} 账户后读取账户信息",
                 },
             )
-        from ...search.pansou.definition import PanSouSourceDefinition
-        plugin_cfg = self._get_plugin_config()
-        pansou_options = PanSouSourceDefinition.get_dynamic_options(
-            plugin_cfg,
-            {"proxy": getattr(self, "_search_proxy", None) or plugin_cfg.get("search_proxy")},
-        )
         available_sources = []
         search_handler = getattr(self, "_search_handler", None)
         if search_handler and hasattr(search_handler, "get_available_sources_meta"):
@@ -621,7 +604,6 @@ class PageApi(OwnerDelegator):
                 **_display_catalog(),
                 "defaults": UIConfig.normalize_config(UIConfig.get_default_config()),
                 "search_accounts": search_accounts,
-                "pansou": pansou_options,
                 "available_sources": available_sources,
                 "search_schemas": SearchSourceRegistry.get_search_schemas(),
             },
