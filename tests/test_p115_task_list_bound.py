@@ -8,6 +8,7 @@ from plugin_env import OwnerDelegator, install_app_mocks, load_module, register_
 install_app_mocks("cloudsubscribe", "cloudsubscribe.drive", "cloudsubscribe.drive.p115")
 register_package("cloudsubscribe.core", OwnerDelegator=OwnerDelegator)
 register_package("cloudsubscribe.utils", parse_magnet_metadata=MagicMock())
+load_module("cloudsubscribe.search.btih", "plugins.v2/cloudsubscribe/search/btih.py")
 offline = load_module(
     "cloudsubscribe.drive.p115.offline", "plugins.v2/cloudsubscribe/drive/p115/offline.py",
 )

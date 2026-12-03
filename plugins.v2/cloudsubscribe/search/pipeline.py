@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from app.log import logger
 
+from .btih import magnet_hash
 from .matching import (
     build_search_titles,
     missing_episode_coverage,
@@ -76,7 +77,8 @@ def build_candidates(
     for row in rows or []:
         title = str(row.get("title") or "").strip()
         url = str(row.get("url") or row.get("magnet") or "").strip()
-        if not title or not url:
+        digest = magnet_hash(url)
+        if not title or not digest:
             continue
         if not release_matches(title, titles, season_num, allow_movie=allow_movie):
             continue
@@ -114,7 +116,7 @@ def build_candidates(
         if row.get("preview_episodes_authoritative"):
             candidate["preview_episodes_authoritative"] = True
 
-        key = str(candidate.get("url") or "").split("&dn=")[0].casefold()
+        key = digest
         if key in seen_hash:
             continue
         seen_hash.add(key)

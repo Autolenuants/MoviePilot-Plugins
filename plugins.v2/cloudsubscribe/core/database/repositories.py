@@ -183,6 +183,22 @@ class HistoryRepository(DbOper):
             normalized.append(item)
         return normalized
 
+    @db_query
+    def get_record(self, record_id: str, db: Session = None):
+        row = db.scalar(select(HistoryRecord).where(HistoryRecord.record_id == record_id))
+        return copy.deepcopy(row.payload) if row else None
+
+    @db_update
+    def put_record(self, record: Dict[str, Any], db: Session = None) -> None:
+        """单条更新，不重写其他任务或旧版历史。"""
+        item = self.normalize(record, 0)
+        row = db.scalar(select(HistoryRecord).where(HistoryRecord.record_id == item["record_id"]))
+        if row is None:
+            HistoryRecord(**item).create(db)
+        else:
+            row.update(db, item)
+        self._invalidate_filter_options()
+
     @db_update
     def replace_all(
             self, records: Iterable[Dict[str, Any]], db: Session = None

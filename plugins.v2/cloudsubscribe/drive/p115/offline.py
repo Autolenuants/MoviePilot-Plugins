@@ -1,16 +1,15 @@
-"""115 离线任务与 ED2K 批量提交。"""
+"""115 离线任务与磁力批量提交。"""
 
 import re
 import time
 from itertools import islice
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import unquote
 
 from app.log import logger
 
 from ...core import OwnerDelegator
-from ...utils import parse_magnet_metadata
+from ...search.btih import magnet_hash
+from urllib.parse import parse_qs, urlsplit
 
 try:
     from p115client import check_response
@@ -20,14 +19,9 @@ except ImportError:
 
 
 class OfflineDownloadService(OwnerDelegator):
-    """管理115离线任务及ED2K下载。"""
+    """管理115离线任务及磁力下载。"""
 
     _OFFLINE_TASK_CACHE_LIMIT = 500
-    ED2K_FILE_LINK_RE = re.compile(
-        r"^ed2k://\|file\|([^|]+)\|(\d+)\|([0-9A-Fa-f]{32})(?:\|(?:h|p)=[^|]+)*\|/$",
-        re.IGNORECASE,
-    )
-
     @staticmethod
     def _normalize_hash(value: Any) -> str:
         return re.sub(r"[^0-9A-Fa-f]", "", str(value or "")).upper()
@@ -36,7 +30,7 @@ class OfflineDownloadService(OwnerDelegator):
     def _format_offline_task(task: Dict[str, Any]) -> Dict[str, Any]:
         status = int(task.get("status", -1) or 0)
         move = int(task.get("move", 0) or 0)
-        failed = move == -1
+        failed = move == -1 or (task.get("status") is not None and status == -1)
         state = (
             "failed" if failed
             else {0: "queued", 1: "running", 2: "completed", 3: "retrying"}.get(
@@ -167,108 +161,6 @@ class OfflineDownloadService(OwnerDelegator):
             "refresh_ok": refresh_ok,
         }
 
-    def get_offline_tasks_snapshot(self, force: bool = False) -> Dict[str, Any]:
-        """读取前端展示所需的任务列表和离线额度。"""
-        snapshot = self.get_offline_task_list_snapshot(force=force)
-        snapshot["quota"] = self.get_offline_quota(force=force)
-        return snapshot
-
-    def get_offline_quota(self, force: bool = False) -> Dict[str, Any]:
-        """读取115开放接口返回的离线下载额度。"""
-        if not self.client:
-            return {}
-        now = time.time()
-        with self._offline_task_lock:
-            if (
-                    not force and self._offline_quota_cache_time
-                    and now - self._offline_quota_cache_time < self.OFFLINE_TASK_CACHE_TTL
-            ):
-                return dict(self._offline_quota_cache)
-            while self._offline_quota_refreshing:
-                self._offline_task_condition.wait(timeout=30)
-                if self._offline_quota_cache_time > 0:
-                    return dict(self._offline_quota_cache)
-            self._offline_quota_refreshing = True
-        try:
-            response = self._rate_limited_call(
-                self.client.clouddownload_quota_info_open,
-                **self._ios_request_kwargs(app=False)
-            )
-            check_response(response)
-            data = response.get("data") or {}
-            quota = {
-                "total": int(data.get("count") or 0),
-                "used": int(data.get("used") or 0),
-                "remaining": int(data.get("surplus") or 0),
-                "max_size_gb": int(data.get("max_size") or 0),
-            }
-        except Exception as error:
-            logger.debug(f"读取115离线下载额度失败：{error}")
-            quota = None
-        with self._offline_task_lock:
-            if quota is not None:
-                self._offline_quota_cache = quota
-                self._offline_quota_cache_time = time.time()
-            self._offline_quota_refreshing = False
-            result = dict(self._offline_quota_cache)
-            self._offline_task_condition.notify_all()
-        return result
-
-    def delete_offline_task(self, task_id: str, delete_source_file: bool = False) -> bool:
-        """删除单个115离线任务，默认保留已下载的源文件。"""
-        normalized_hash = str(task_id or "").strip().lower()
-        if not normalized_hash:
-            raise ValueError("离线任务 info_hash 不能为空")
-        response = self._rate_limited_call(
-            self.client.clouddownload_task_del,
-            {
-                "hash[0]": normalized_hash,
-                "flag": 1 if delete_source_file else 0,
-            },
-            **self._ios_request_kwargs(app=False),
-        )
-        check_response(response)
-        with self._offline_task_lock:
-            self._offline_task_cache = [
-                task for task in self._offline_task_cache
-                if str(task.get("id") or "").strip().lower() != normalized_hash
-            ]
-            self._offline_task_status.pop(normalized_hash.upper(), None)
-            self._offline_task_cache_time = time.time()
-            self._offline_task_cache_revision += 1
-        logger.info(f"🗑️ 已删除115离线任务：{normalized_hash}")
-        return True
-
-    def delete_offline_tasks(
-            self, task_ids: List[str], delete_source_file: bool = False
-    ) -> int:
-        """一次请求批量删除115离线任务，默认保留源文件。"""
-        hashes = list(dict.fromkeys(
-            str(value or "").strip().lower() for value in task_ids
-            if str(value or "").strip()
-        ))
-        if not hashes:
-            raise ValueError("请选择需要删除的离线任务")
-        payload = {f"hash[{index}]": value for index, value in enumerate(hashes)}
-        payload["flag"] = 1 if delete_source_file else 0
-        response = self._rate_limited_call(
-            self.client.clouddownload_task_del,
-            payload, **self._ios_request_kwargs(app=False)
-        )
-        check_response(response)
-        hash_set = {value.upper() for value in hashes}
-        with self._offline_task_lock:
-            self._offline_task_cache = [
-                task for task in self._offline_task_cache
-                if str(task.get("id") or "").upper() not in hash_set
-            ]
-            for info_hash in hash_set:
-                self._offline_task_status.pop(info_hash, None)
-            self._offline_task_cache_time = time.time()
-            self._offline_task_cache_revision += 1
-        logger.info(f"已批量删除115离线任务：{len(hashes)} 个")
-        return len(hashes)
-
     def restart_offline_task(self, task_id: str) -> bool:
         """手动重启失败的115离线任务。"""
         normalized_hash = str(task_id or "").strip().lower()
@@ -288,17 +180,13 @@ class OfflineDownloadService(OwnerDelegator):
         return True
 
     def add_offline_download(self, offline_url: str, save_path: str, target_name: str = None) -> bool:
-        """将 ED2K 或 Magnet 资源提交到 115 离线下载。"""
+        """将 磁力 资源提交到 115 离线下载。"""
         success_hashes, _ = self.add_offline_downloads_batch(
             [{"url": offline_url, "target_name": target_name}],
             save_path=save_path,
             batch_size=1,
         )
-        file_info = (
-            self.parse_ed2k_link(offline_url)
-            if self.is_ed2k_url(offline_url)
-            else self.parse_magnet_link(offline_url)
-        )
+        file_info = self.parse_magnet_link(offline_url)
         return bool(file_info and file_info["hash"] in success_hashes)
 
     def add_offline_downloads_batch(
@@ -308,69 +196,52 @@ class OfflineDownloadService(OwnerDelegator):
             batch_size: int = 1,
             batch_interval: float = 2.0,
     ) -> Tuple[List[str], List[str]]:
-        """批量添加 ED2K/Magnet 离线任务，同一批只调用一次115添加接口。"""
-        if not self.client:
-            logger.error("添加 115 离线下载失败：客户端未初始化")
-            return [], []
-        if not self._login_checked and not self.check_login():
-            logger.error("添加 115 离线下载失败：登录状态无效")
-            return [], []
-        if not self.is_vip:
-            logger.warning("添加 115 离线下载失败：当前账号不是会员")
-            return [], []
-
+        """批量添加 磁力 离线任务，同一批只调用一次115添加接口。"""
         prepared: List[Dict[str, Any]] = []
         invalid_hashes: List[str] = []
+        seen = set()
         for item in items or []:
-            raw_url = str(item.get("url") or "")
-            is_ed2k = self.is_ed2k_url(raw_url)
-            file_info = (
-                self.parse_ed2k_link(raw_url)
-                if is_ed2k else self.parse_magnet_link(raw_url)
-            )
+            raw_url = str(item.get("url") or "").strip()
+            file_info = self.parse_magnet_link(raw_url)
             if not file_info:
-                logger.error("添加 115 离线下载失败：ED2K/Magnet 链接格式无效")
+                invalid_hashes.append(raw_url)
                 continue
-            target_name = str(item.get("target_name") or "").strip()
-            display_name = file_info["name"]
-            download_url = file_info["url"]
-            if target_name and is_ed2k:
-                target_name = Path(target_name).name
-                if Path(target_name).suffix.lower() != Path(display_name).suffix.lower():
-                    logger.error(
-                        f"ED2K 平台文件名扩展名不一致：{display_name} -> {target_name}"
-                    )
-                    invalid_hashes.append(file_info["hash"])
-                    continue
-            prepared.append({
-                **file_info,
-                "download_url": download_url,
-                "display_name": display_name,
-            })
+            if file_info["hash"] in seen:
+                continue
+            seen.add(file_info["hash"])
+            prepared.append({**file_info, "download_url": raw_url, "display_name": file_info["name"]})
 
         if not prepared:
             return [], invalid_hashes
 
-        existing_hashes = {
-            self._normalize_hash(task.get("id"))
-            for task in self.get_offline_tasks()
-            if task.get("id")
-        }
-        success_hashes = [
-            item["hash"] for item in prepared if item["hash"] in existing_hashes
-        ]
-        pending_items = [
-            item for item in prepared if item["hash"] not in existing_hashes
-        ]
-        if success_hashes:
-            logger.debug(f"115 离线任务已存在，批量跳过 {len(success_hashes)} 个")
-        if not pending_items:
-            return success_hashes, invalid_hashes
+        if not self.client:
+            logger.error("添加 115 离线下载失败：客户端未初始化")
+            return [], invalid_hashes + [item["hash"] for item in prepared]
+        if not self._login_checked and not self.check_login():
+            logger.error("添加 115 离线下载失败：登录状态无效")
+            return [], invalid_hashes + [item["hash"] for item in prepared]
+        if not self.is_vip:
+            logger.warning("添加 115 离线下载失败：当前账号不是会员")
+            return [], invalid_hashes + [item["hash"] for item in prepared]
 
         parent_id = self.get_pid_by_path(save_path, mkdir=True)
         if parent_id == -1:
             logger.error(f"添加 115 离线下载失败：无法获取或创建目标目录 {save_path}")
-            return success_hashes, invalid_hashes + [item["hash"] for item in pending_items]
+            return [], invalid_hashes + [item["hash"] for item in prepared]
+        existing = {task["id"]: task for task in self.get_offline_tasks() if task.get("id")}
+        success_hashes = []
+        pending_items = []
+        for item in prepared:
+            digest = item["hash"]
+            task = existing.get(digest)
+            if not task:
+                pending_items.append(item)
+            elif task.get("failed") or str(task.get("parent_id")) != str(parent_id):
+                invalid_hashes.append(digest)
+            else:
+                success_hashes.append(digest)
+        if not pending_items:
+            return success_hashes, invalid_hashes
 
         batch_size = max(1, min(int(batch_size or 20), 20))
         total_batches = (len(pending_items) + batch_size - 1) // batch_size
@@ -415,7 +286,7 @@ class OfflineDownloadService(OwnerDelegator):
             for item in batch:
                 info_hash = item["hash"]
                 task_data = result_by_hash.get(info_hash, {})
-                if task_data.get("state") is False or task_data.get("error"):
+                if (result and not task_data) or task_data.get("state") is False or task_data.get("error"):
                     failed_hashes.append(info_hash)
                     continue
                 success_hashes.append(info_hash)
@@ -427,6 +298,7 @@ class OfflineDownloadService(OwnerDelegator):
                     "status": task_data.get("status", 0),
                     "percentDone": task_data.get("percentDone", 0),
                     "add_time": task_data.get("add_time", int(time.time())),
+                    "wp_path_id": parent_id,
                 }))
             if offset + batch_size < len(pending_items):
                 time.sleep(max(0.0, float(batch_interval)))
@@ -449,49 +321,13 @@ class OfflineDownloadService(OwnerDelegator):
         )
         return success_hashes, failed_hashes
 
-    @classmethod
-    def parse_ed2k_link(cls, url: str) -> Optional[Dict[str, Any]]:
-        """解析 ED2K 单文件链接，生成可复用现有文件匹配流程的文件信息。"""
-        if not isinstance(url, str):
-            return None
-        normalized = url.replace("｜", "|").translate(
-            dict.fromkeys((0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF))
-        ).strip()
-        match = cls.ED2K_FILE_LINK_RE.fullmatch(normalized)
-        if not match:
-            return None
-        return {
-            "url": normalized,
-            "name": unquote(match.group(1)),
-            "size": int(match.group(2)),
-            "hash": match.group(3).upper(),
-        }
-
     @staticmethod
-    def is_ed2k_url(url: str) -> bool:
-        return isinstance(url, str) and url.lstrip().lower().startswith("ed2k://")
-
-    @staticmethod
-    def is_magnet_url(url: str) -> bool:
-        return isinstance(url, str) and url.lstrip().lower().startswith("magnet:?")
-
-    def parse_magnet_link(
-            self, url: str, fetch_metadata: bool = False
-    ) -> Optional[Dict[str, Any]]:
-        metadata = parse_magnet_metadata(
-            url,
-            fetch_info=fetch_metadata,
-        )
-        if not metadata:
+    def parse_magnet_link(url: str) -> Optional[Dict[str, Any]]:
+        """读取经校验的磁力参数，原链接完整交给 115。"""
+        digest = magnet_hash(url)
+        if not digest:
             return None
-        return {
-            "url": str(url).strip(),
-            "name": metadata.get("display_name") or metadata["info_hash"],
-            "size": int(metadata.get("size") or 0),
-            "hash": metadata["info_hash"],
-            "metadata": metadata,
-        }
-
-    @classmethod
-    def is_offline_url(cls, url: str) -> bool:
-        return cls.is_ed2k_url(url) or cls.is_magnet_url(url)
+        query = parse_qs(urlsplit(url.strip()).query)
+        size = query.get("xl", ["0"])[0]
+        return {"url": url.strip(), "hash": digest, "name": query.get("dn", [digest])[0],
+                "size": int(size) if size.isascii() and size.isdigit() and len(size) < 20 else 0}

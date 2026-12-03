@@ -15,8 +15,6 @@ from app.log import logger
 
 from .files import P115FileService
 from .offline import OfflineDownloadService
-from .share import ShareService
-from .upload import P115UploadService
 from ..common import DriveRateLimiter, create_directory_path_cache
 from ...core import get_component, resolve_component
 from ...utils.cache import create_platform_ttl_cache
@@ -37,10 +35,6 @@ IOS_USER_AGENT = (
     "115wangpan_ios/36.2.20"
 )
 
-class P115CheckinError(RuntimeError):
-    """115 签到接口错误。"""
-
-
 def _accepts_extra_kwargs(func: Callable) -> bool:
     try:
         return any(
@@ -54,10 +48,7 @@ class P115ClientWithTimeout(P115Client if PAVAILABLE else object):
     """p115client 统一注入连接和读取超时。"""
 
     SLOW_METHODS = {
-        "share_receive",
-        "share_snap",
         "clouddownload_task_add_urls",
-        "upload_file",
     }
     NO_TIMEOUT_METHODS = {
         "login_qrcode",
@@ -114,7 +105,7 @@ class P115ClientWithTimeout(P115Client if PAVAILABLE else object):
 
 
 _COMPONENT_TYPES = (
-    ShareService, OfflineDownloadService, P115FileService, P115UploadService
+    OfflineDownloadService, P115FileService
 )
 
 
@@ -127,7 +118,6 @@ class P115ClientManager:
     DEFAULT_MAX_RETRIES = 3  # 最大重试次数
     DEFAULT_JITTER_RATIO = 0.3  # 请求间隔随机抖动比例（±30%）
     _login_rate_limiter = DriveRateLimiter(min_interval=0.8)
-    SHARE_TRANSFER_PAGE_SIZE = 115  # 分享接收接口单页文件数
     OFFLINE_TASK_CACHE_TTL = 600  # 115 离线任务接口最短刷新间隔（秒）
 
     QR_CLIENT_TYPES = {
@@ -253,7 +243,6 @@ class P115ClientManager:
             user_agent: str = None,
             min_interval: float = None,
             path_cache_ttl: int = None,
-            share_cache_ttl_minutes: int = 30,
             timeout_enabled: bool = True,
             default_timeout: Optional[Dict[str, float]] = None,
             slow_timeout: Optional[Dict[str, float]] = None,
@@ -290,30 +279,6 @@ class P115ClientManager:
             ttl=_path_cache_ttl,
         )
 
-        # 分享信息缓存（URL -> {share_code, receive_code}）
-        self._share_info_cache_limit = 500
-        self._share_cache_ttl = max(60, int(share_cache_ttl_minutes or 30) * 60)
-        self._share_status_cache_limit = 500
-        self._share_file_cache_limit = 300
-        self._share_info_cache = create_platform_ttl_cache(
-            "p115:share_info",
-            cache_scope,
-            maxsize=self._share_info_cache_limit,
-            ttl=self._share_cache_ttl,
-        )
-        self._share_status_cache = create_platform_ttl_cache(
-            "p115:share_status",
-            cache_scope,
-            maxsize=self._share_status_cache_limit,
-            ttl=self._share_cache_ttl,
-        )
-        self._share_file_cache = create_platform_ttl_cache(
-            "p115:share_files",
-            cache_scope,
-            maxsize=self._share_file_cache_limit,
-            ttl=max(self._share_cache_ttl, 24 * 60 * 60),
-        )
-        self._share_cache_lock = threading.RLock()
         self._offline_task_cache: List[Dict[str, Any]] = []
         self._offline_task_cache_time = 0.0
         self._offline_task_status: Dict[str, str] = {}
@@ -325,12 +290,6 @@ class P115ClientManager:
         self._offline_quota_cache: Dict[str, Any] = {}
         self._offline_quota_cache_time = 0.0
         self._offline_quota_refreshing = False
-        self._target_file_cache = create_platform_ttl_cache(
-            "p115:target_files",
-            cache_scope,
-            maxsize=200,
-            ttl=60,
-        )
         self._account_info_cache = create_platform_ttl_cache(
             "p115:account_info",
             cache_scope,
@@ -560,177 +519,3 @@ class P115ClientManager:
                     ttl=max(1, int(cache_ttl)),
                 )
             return copy.deepcopy(account_info)
-
-    def get_cache_stats(self) -> Dict[str, Any]:
-        """返回各类115缓存的实时占用，不触发远端请求。"""
-        with self._share_cache_lock:
-            share_info = len(self._share_info_cache)
-            share_status = len(self._share_status_cache)
-            share_files = len(self._share_file_cache)
-        target_files = len(list(self._target_file_cache.items()))
-        with self._offline_task_lock:
-            offline_tasks = len(self._offline_task_cache)
-        return {
-            "path": self.path_cache.stats(),
-            "share_info": share_info,
-            "share_status": share_status,
-            "share_files": share_files,
-            "target_files": target_files,
-            "offline_tasks": offline_tasks,
-        }
-
-    def clear_cache(self) -> Dict[str, int]:
-        """清空当前提供方的可重建缓存。"""
-        counts = self.clear_share_cache()
-        path_count = int(self.path_cache.stats().get("entries") or 0)
-        self.clear_path_cache()
-        target_count = len(list(self._target_file_cache.items()))
-        self._target_file_cache.clear()
-        with self._offline_task_lock:
-            offline_task_count = len(self._offline_task_cache)
-            offline_quota_count = bool(self._offline_quota_cache)
-            self._offline_task_cache = []
-            self._offline_task_cache_time = 0.0
-            self._offline_task_status = {}
-            self._offline_task_refresh_ok = False
-            self._offline_task_cache_revision += 1
-            self._offline_quota_cache = {}
-            self._offline_quota_cache_time = 0.0
-        counts.update({
-            "path": path_count,
-            "target_files": target_count,
-            "offline_tasks": offline_task_count,
-            "offline_quota": int(offline_quota_count),
-        })
-        return counts
-
-    def get_points_balance(self) -> Optional[int]:
-        """获取 115 账号当前累积的枫叶积分总额。"""
-        if not self.client:
-            return None
-
-        # 1. 优先通过 user_points_balance 读取精准余额
-        if hasattr(self.client, "user_points_balance"):
-            try:
-                resp = check_response(self.client.user_points_balance())
-                data = resp.get("data") if isinstance(resp, dict) else resp
-                if isinstance(data, dict):
-                    for key in ("balance", "total_points", "points", "surplus", "all_points", "point"):
-                        val = data.get(key)
-                        if val is not None:
-                            try:
-                                return int(val)
-                            except (TypeError, ValueError):
-                                pass
-                elif data is not None:
-                    try:
-                        return int(data)
-                    except (TypeError, ValueError):
-                        pass
-            except Exception as error:
-                logger.debug(f"读取 115 枫叶余额失败: {error}")
-
-        # 2. 备选通过 user_points_sign 签到数据读取
-        if hasattr(self.client, "user_points_sign"):
-            try:
-                resp = check_response(self.client.user_points_sign())
-                data = resp.get("data") if isinstance(resp, dict) else resp
-                if isinstance(data, dict):
-                    for key in ("total_points", "balance", "points", "all_points", "user_points"):
-                        val = data.get(key)
-                        if val is not None:
-                            try:
-                                return int(val)
-                            except (TypeError, ValueError):
-                                pass
-            except Exception as error:
-                logger.debug(f"读取 115 枫叶余额失败: {error}")
-
-        return None
-
-    def checkin(self, mode: str = "normal") -> Dict[str, Any]:
-        """每日签到并领取枫叶。"""
-        if not PAVAILABLE:
-            raise P115CheckinError("p115client 未安装，无法执行 115 签到")
-        if not self.client:
-            raise P115CheckinError("115 客户端未初始化")
-
-        # 1. 查询签到状态
-        status = check_response(self.client.user_points_sign())
-        data = status.get("data") or {}
-
-        already_checked_in = (int(data.get("is_sign_today") or 0) == 1)
-        days = data.get("continuous_day")
-
-        # 尝试从状态响应中提取当前总积分
-        current_points = None
-        for key in ("total_points", "balance", "points", "all_points", "user_points"):
-            val = data.get(key)
-            if val is not None:
-                try:
-                    current_points = int(val)
-                    break
-                except (TypeError, ValueError):
-                    pass
-
-        if already_checked_in:
-            if current_points is None:
-                current_points = self.get_points_balance()
-            points_display = f"，当前枫叶: {current_points}" if current_points is not None else ""
-            days_display = f"，连续签到 {days} 天" if days else ""
-            return {
-                "success": True,
-                "already_checked_in": True,
-                "status": "今日已签到",
-                "message": f"今日已签到{days_display}{points_display}",
-                "signin_points": 0,
-                "points_change": 0,
-                "points_after": current_points,
-                "signin_days": days,
-                "status_code": 200,
-                "details": {
-                    "status": "今日已签到",
-                    "current_points": current_points,
-                    "continuous_days": days or 0,
-                },
-            }
-
-        # 2. 尚未签到，执行签到
-        result = check_response(self.client.user_points_sign_post())
-        result_data = result.get("data") or {}
-        points = int(result_data.get("points_num") or 0)
-        days = result_data.get("continuous_day") or days
-
-        after_points = None
-        for key in ("total_points", "balance", "points", "all_points", "user_points"):
-            val = result_data.get(key)
-            if val is not None:
-                try:
-                    after_points = int(val)
-                    break
-                except (TypeError, ValueError):
-                    pass
-
-        if after_points is None:
-            after_points = self.get_points_balance()
-
-        if after_points is None and current_points is not None:
-            after_points = current_points + points
-
-        points_display = f"，当前枫叶: {after_points}" if after_points is not None else ""
-        return {
-            "success": True,
-            "status": "签到成功",
-            "message": f"签到成功，获得 {points} 枫叶{points_display}，连续签到 {days or 0} 天",
-            "signin_points": points,
-            "points_change": points,
-            "points_after": after_points,
-            "signin_days": days,
-            "status_code": 200,
-            "details": {
-                "status": "签到成功",
-                "reward_points": points,
-                "current_points": after_points,
-                "continuous_days": days or 0,
-            },
-        }
