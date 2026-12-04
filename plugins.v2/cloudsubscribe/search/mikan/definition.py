@@ -11,39 +11,10 @@ from ..subs_filter import (
     DEFAULT_ANIME_EXCLUDE_RE,
     DEFAULT_CHINESE_RE,
     DEFAULT_FANSUB_ORDER,
+    FANSUB_PRESETS,
     DEFAULT_NO_SUBS_RE,
 )
 from ...core.definitions import FieldSpec, GroupSpec, SearchSourceDefinition
-
-FANSUB_PRESETS = [
-    {"title": "LoliHouse", "value": "LoliHouse"},
-    {"title": "VCB-Studio", "value": "VCB-Studio"},
-    {"title": "喵萌奶茶屋", "value": "喵萌奶茶|Nekomoe"},
-    {"title": "Nix-Raws", "value": "Nix-Raws"},
-    {"title": "ANI", "value": r"\bANI\b|ANi"},
-    {"title": "SweetSub", "value": "SweetSub"},
-    {"title": "千夏字幕组", "value": "千夏"},
-    {"title": "动漫国字幕组", "value": "动漫国|動漫國|DMG"},
-    {"title": "极影字幕社", "value": "极影|極影|KTXP"},
-    {"title": "樱都字幕组", "value": "桜都|樱都|櫻都|Sakurato"},
-    {"title": "诸神字幕组", "value": "诸神|諸神|Kamigami"},
-    {"title": "北宇治字幕组", "value": "北宇治|Kitauji"},
-    {"title": "悠哈璃羽字幕社", "value": "悠哈璃羽|UHA-WINGS"},
-    {"title": "爱恋字幕社", "value": "爱恋字幕|愛戀字幕|KissSub"},
-    {"title": "拨雪寻春", "value": "拨雪寻春|撥雪尋春"},
-    {"title": "HaruHana", "value": r"Haru[ &]+Hana"},
-    {"title": "澄空学园", "value": "澄空|Sumisora"},
-    {"title": "华盟字幕社", "value": "华盟|華盟|CASO"},
-    {"title": "霜庭云花", "value": "霜庭云花|霜庭雲花|STYH"},
-    {"title": "豌豆字幕组", "value": "豌豆|Dymy"},
-    {"title": "Airota", "value": "Airota"},
-    {"title": "Lilith-Raws", "value": "Lilith-Raws"},
-    {"title": "DBD制作组", "value": "DBD制作组|DBD-Raws"},
-    {"title": "NC-Raws", "value": r"\bNC-Raws\b"},
-    {"title": "雪飘工作室", "value": "雪飘|FLsnow"},
-    {"title": "幻樱字幕组", "value": "幻樱|HYSub"},
-]
-
 
 class MikanSourceDefinition(SearchSourceDefinition):
     """Mikan 搜索渠道规范。"""

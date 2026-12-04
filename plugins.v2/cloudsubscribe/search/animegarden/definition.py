@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from .client import AnimeGardenClient
 from .provider import create_animegarden_provider
 from .service import AnimeGardenSearchService
-from ..mikan.definition import FANSUB_PRESETS
+from ..subs_filter import FANSUB_PRESETS
 from ..subs_filter import (
     DEFAULT_ANIME_EXCLUDE_RE,
     DEFAULT_CHINESE_RE,

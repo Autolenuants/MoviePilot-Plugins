@@ -1,0 +1,108 @@
+"""持久化 115 磁力提交、轮询和订阅进度。"""
+
+from datetime import datetime
+from threading import RLock
+
+from ..search.btih import magnet_hash
+
+
+class OfflineQueue:
+    """每个账号和 BTIH 对应一条历史，受理前保存意图以支持重启恢复。"""
+
+    def __init__(self, history, drive, account, path, advance):
+        self.history = history
+        self.drive = drive
+        self.account = account
+        self.path = path
+        self.advance = advance
+        self.lock = RLock()
+
+    def owns(self, row):
+        digest = magnet_hash(row.get("url"))
+        return bool(self.account and digest and row.get("account") == self.account
+                    and row.get("record_id") == f"115:{self.account}:{digest}")
+
+    def submit(self, uri, title="", target=None, *, retry=False):
+        digest = magnet_hash(uri)
+        if not digest:
+            return {"success": False, "message": "需要含有效 BTIH 的磁力链接"}
+        if not self.account:
+            return {"success": False, "message": "请先配置 115 账号"}
+        with self.lock:
+            record_id = f"115:{self.account}:{digest}"
+            row = self.history.get_record(record_id)
+            if row and not retry and row["save_path"].rstrip("/") != self.path.rstrip("/"):
+                return {"success": False, "message": "同一磁力已在其他目录登记，请检查离线历史"}
+            if row and target and not any(t["identity"] == target["identity"] and t["episodes"] == target["episodes"]
+                                          for t in row["targets"]):
+                row["targets"].append(target)
+                self.history.put_record(row)
+            if row and row["status"] not in ("failed", "submitting"):
+                if row["status"] == "completed":
+                    self._advance(row)
+                return {"success": True, "message": "已有离线任务", "status": row["status"]}
+            if row and not retry:
+                return {"success": row["status"] == "submitting", "status": row["status"],
+                        "message": "任务等待确认" if row["status"] == "submitting" else "离线失败，可在历史中重试"}
+            if not row:
+                row = {"record_id": record_id, "account": self.account, "url": uri.strip(),
+                       "resource_type": "magnet", "drive": "115", "title": title or digest,
+                       "time": datetime.now().isoformat(timespec="seconds"), "save_path": self.path,
+                       "targets": [target] if target else [], "source": "subscribe" if target else "manual"}
+            row["status"] = "submitting"
+            self.history.put_record(row)
+            if retry:
+                snapshot = self.drive.get_offline_task_list_snapshot(force=True)
+                if not snapshot["refresh_ok"]:
+                    return {"success": False, "message": "暂时无法确认 115 任务状态"}
+                remote = next((t for t in snapshot["tasks"] if t["id"] == digest), {})
+                if remote and str(remote.get("parent_id")) != str(self.drive.get_pid_by_path(row["save_path"], mkdir=False)):
+                    row["status"] = "failed"
+                    self.history.put_record(row)
+                    return {"success": False, "message": "已有任务的 115 目录与本记录不同"}
+                if remote.get("failed"):
+                    ok = self.drive.restart_offline_task(digest)
+                else:
+                    ok = self.drive.add_offline_download(row["url"], row["save_path"])
+            else:
+                ok = self.drive.add_offline_download(row["url"], row["save_path"])
+            row["status"] = "queued" if ok else "failed"
+            self.history.put_record(row)
+            return {"success": bool(ok), "status": row["status"],
+                    "message": "115 已受理" if ok else "115 未受理，请检查账号、额度与目录"}
+
+    def _advance(self, row):
+        for target in row["targets"]:
+            if not target.get("applied") and self.advance(target):
+                target["applied"] = True
+                self.history.put_record(row)
+
+    def refresh(self):
+        with self.lock:
+            rows = [row for row in self.history.list_all() if self.owns(row)]
+            pending = [row for row in rows if row["status"] not in ("completed", "failed")]
+            for row in rows:
+                if row["status"] == "completed":
+                    self._advance(row)
+            if not pending:
+                return
+            snapshot = self.drive.get_offline_task_list_snapshot(force=True)
+            if not snapshot["refresh_ok"]:
+                return
+            states = {task["id"]: task["state"] for task in snapshot["tasks"]}
+            for row in pending:
+                state = states.get(magnet_hash(row["url"]))
+                if state is None:
+                    continue
+                if row["status"] != state:
+                    row["status"] = state
+                    self.history.put_record(row)
+                if state == "completed":
+                    self._advance(row)
+
+    def covered(self, identity):
+        """忽略失效或失败的任务，只扣除同一订阅身份已经占用的集。"""
+        return {episode for row in self.history.list_all()
+                if self.owns(row) and row["status"] != "failed"
+                for target in row["targets"] if target["identity"] == identity
+                for episode in target["episodes"]}

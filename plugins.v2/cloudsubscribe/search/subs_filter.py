@@ -15,15 +15,47 @@ from .matching import (
     title_without_season,
 )
 
-DEFAULT_FANSUB_ORDER = (
-    r"LoliHouse", r"VCB-Studio", r"喵萌奶茶|Nekomoe", r"Nix-Raws", r"\bANI\b|ANi",
-    r"SweetSub", r"千夏",
-    r"动漫国|動漫國|DMG", r"极影|極影|KTXP", r"桜都|樱都|櫻都|Sakurato", r"诸神|諸神|Kamigami",
-    r"北宇治|Kitauji", r"悠哈璃羽|UHA-WINGS", r"爱恋字幕|愛戀字幕|KissSub", r"拨雪寻春|撥雪尋春",
-    r"\bHaru[ &]*Hana\b", r"澄空|Sumisora", r"华盟|華盟|CASO", r"霜庭云花|霜庭雲花|STYH",
-    r"豌豆|Dymy", r"Airota", r"Lilith-Raws", r"DBD制作组|DBD-Raws",
-    r"\bNC-Raws\b", r"雪飘|FLsnow", r"幻樱|HYSub",
-)
+FANSUB_PRESETS = [
+    {"title": "LoliHouse", "value": "LoliHouse"},
+    {"title": "VCB-Studio", "value": "VCB-Studio"},
+    {"title": "喵萌奶茶屋", "value": "喵萌奶茶|Nekomoe"},
+    {"title": "Nix-Raws", "value": "Nix-Raws"},
+    {"title": "ANI", "value": r"(?<![A-Za-z0-9])ANI(?![A-Za-z0-9])"},
+    {"title": "SweetSub", "value": "SweetSub"},
+    {"title": "千夏字幕组", "value": "千夏"},
+    {"title": "动漫国字幕组", "value": "动漫国|動漫國|DMG"},
+    {"title": "极影字幕社", "value": "极影|極影|KTXP"},
+    {"title": "樱都字幕组", "value": "桜都|樱都|櫻都|Sakurato"},
+    {"title": "诸神字幕组", "value": "诸神|諸神|Kamigami"},
+    {"title": "北宇治字幕组", "value": "北宇治|Kitauji"},
+    {"title": "悠哈璃羽字幕社", "value": "悠哈璃羽|UHA-WINGS"},
+    {"title": "爱恋字幕社", "value": "爱恋字幕|愛戀字幕|KissSub"},
+    {"title": "拨雪寻春", "value": "拨雪寻春|撥雪尋春"},
+    {"title": "HaruHana", "value": r"\bHaru[ &]*Hana\b"},
+    {"title": "澄空学园", "value": "澄空|Sumisora"},
+    {"title": "华盟字幕社", "value": "华盟|華盟|CASO"},
+    {"title": "霜庭云花", "value": "霜庭云花|霜庭雲花|STYH"},
+    {"title": "豌豆字幕组", "value": "豌豆|Dymy"},
+    {"title": "Airota", "value": "Airota"},
+    {"title": "Lilith-Raws", "value": "Lilith-Raws"},
+    {"title": "DBD制作组", "value": "DBD制作组|DBD-Raws"},
+    {"title": "NC-Raws", "value": r"\bNC-Raws\b"},
+    {"title": "雪飘工作室", "value": "雪飘|FLsnow"},
+    {"title": "幻樱字幕组", "value": "幻樱|HYSub"},
+    {"title": "7³ACG", "value": r"(?<![A-Za-z0-9])7(?:³|\^3)ACG(?![A-Za-z0-9])"},
+    *[
+        {"title": name, "value": rf"(?<![A-Za-z0-9]){name}(?![A-Za-z0-9])"}
+        for name in ("Beatrice-Raws", "Kawaiika-Raws", "Moozzi2", "ReinForce")
+    ],
+]
+DEFAULT_FANSUB_ORDER = tuple(group["value"] for group in FANSUB_PRESETS)
+LEGACY_ANI = r"\bANI\b|ANi"
+ANI_PATTERN = next(group["value"] for group in FANSUB_PRESETS if group["title"] == "ANI")
+
+
+def normalize_group_pattern(pattern: str) -> str:
+    return ANI_PATTERN if pattern == LEGACY_ANI else pattern
+
 
 #: 默认无字幕/生肉排除正则
 DEFAULT_NO_SUBS_RE = r"无字幕|無字幕|无字版|無字版|生肉|\b(?:unsubbed|no[ ._-]*subs?|subtitle[ ._-]*free)\b"
@@ -260,6 +292,7 @@ def fansub_priority(
         exclude_re: Optional[Any] = None,
         no_subs_re: Optional[str] = None,
         chinese_re: Optional[str] = None,
+        group: str = "",
 ) -> Optional[int]:
     """计算资源的字幕组优先级分数。
 
@@ -295,7 +328,7 @@ def fansub_priority(
     ):
         return None
 
-    tags = " ".join(_BRACKET_RE.findall(title))
+    tags = " ".join([group, *_BRACKET_RE.findall(title)])
 
     raw_order = (
         fansub_order
@@ -315,10 +348,14 @@ def fansub_priority(
             else:
                 val = str(item or "").strip()
             if val:
-                fansub_list.append(val)
+                fansub_list.append(normalize_group_pattern(val))
         for index, pattern in enumerate(fansub_list):
-            if re.search(pattern, tags, re.I) or re.search(pattern, title, re.I):
-                return max(100, 1000 - index * 10)
+            try:
+                matched = re.search(pattern, tags, re.I) or re.search(pattern, title, re.I)
+            except re.error:
+                continue
+            if matched:
+                return 1001 + len(fansub_list) - index
 
     for index, pattern in enumerate(DEFAULT_FANSUB_ORDER):
         if re.search(pattern, tags, re.I) or re.search(pattern, title, re.I):
@@ -329,7 +366,7 @@ def fansub_priority(
 
     # 兜底：标题带具名字幕组前缀（已通过中文字幕校验）即接受，仅排在已知组之后，
     # 避免像 7³ACG、野生菌、LoliHouse 新组这类未收录的组被整条丢弃。
-    if extract_fansub_from_title(title):
+    if group or extract_fansub_from_title(title):
         return 40
     return None
 
@@ -365,6 +402,7 @@ def filter_fansubs(
             exclude_re=exclude_re,
             no_subs_re=no_subs_re,
             chinese_re=chinese_re,
+            group=str(resource.get("fansub") or ""),
         )
         if priority is not None:
             accepted.append({**resource, "fansub_priority": priority})
@@ -382,6 +420,7 @@ def sort_candidates(resources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             -int(item.get("season_alignment") or 0),
             -int(item.get("fansub_priority") or 0),
             -len(item.get("episodes") or []),
+            -int(item.get("platform_priority") or 0),
         ),
     )
 
@@ -448,7 +487,6 @@ def build_anime_candidate(
         "title": title_str,
         "name": title_str,
         "url": magnet_str,
-        "share_url": magnet_str,
         "magnet": magnet_str,
         "size": int(size or 0),
         "resource_type": "magnet",

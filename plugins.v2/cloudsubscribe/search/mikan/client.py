@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
+from ..btih import magnet_hash
 from ..magnet import build_magnet_url, parse_size_str
 from ..subs_filter import extract_fansub_from_title
 from ...utils.http_client import (
@@ -17,7 +18,7 @@ from ...utils.http_client import (
     requests,
 )
 
-_BTIH_RE = re.compile(r"urn:btih:([a-fA-F0-9]{40}|[A-Za-z2-7]{32})", re.I)
+_BTIH_RE = re.compile(r"urn:btih:([a-fA-F0-9]{40}|[A-Za-z2-7]{32})(?![A-Za-z0-9])", re.I)
 _SIZE_CELL_RE = re.compile(r"^\d+(?:\.\d+)?\s*(?:PB|TB|GB|MB|KB|B)$", re.I)
 _DATE_CELL_RE = re.compile(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$")
 _CLOUDFLARE_MARKERS = (
@@ -143,30 +144,22 @@ class MikanClient:
             length_str = enclosure.get("length", "") if enclosure is not None else ""
             size = int(length_str) if length_str and length_str.isdigit() else 0
 
-            hash_key = ""
-            for candidate in (enclosure_url, link):
-                matched = _BTIH_RE.search(candidate or "")
-                if matched:
-                    hash_key = matched.group(1).lower()
+            guid = (item.findtext("guid") or "").strip()
+            magnet = ""
+            for value in (enclosure_url, link, guid):
+                if magnet_hash(value):
+                    magnet = value
                     break
-            if not hash_key:
-                guid_node = item.find("guid")
-                matched = _BTIH_RE.search((guid_node.text or "") if guid_node is not None else "")
-                if matched:
-                    hash_key = matched.group(1).lower()
-
-            if hash_key:
-                if hash_key in seen:
-                    continue
-                seen.add(hash_key)
-                magnet = build_magnet_url(hash_key, title)
-                item_id = f"mikan-{hash_key}"
-            else:
-                if not enclosure_url or enclosure_url in seen:
-                    continue
-                seen.add(enclosure_url)
-                magnet = enclosure_url
-                item_id = f"mikan-{abs(hash(title))}"
+                # 部分 RSS 使用独立的 urn:btih 标识符；普通 HTTP 附件只作来源元数据。
+                match = _BTIH_RE.fullmatch(value)
+                if match:
+                    magnet = build_magnet_url(match.group(1), title)
+                    break
+            hash_key = magnet_hash(magnet)
+            if not hash_key or hash_key in seen:
+                continue
+            seen.add(hash_key)
+            item_id = f"mikan-{hash_key.lower()}"
 
             pubdate_node = item.find("pubDate")
             pubdate = pubdate_node.text.strip() if pubdate_node is not None and pubdate_node.text else ""
@@ -214,8 +207,7 @@ class MikanClient:
                 continue
 
             parsed_query = parse_qs(urlparse(uri).query)
-            matched = _BTIH_RE.search(uri)
-            hash_key = matched.group(1).lower() if matched else ""
+            hash_key = magnet_hash(uri).lower()
             if not hash_key:
                 continue
             if hash_key in seen:
