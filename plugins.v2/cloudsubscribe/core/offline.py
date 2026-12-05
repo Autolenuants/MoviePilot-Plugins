@@ -5,6 +5,7 @@ from threading import RLock
 
 from app.log import logger
 
+from .platform_history import record_placements
 from .organize import build_plan, task_files
 from ..search.btih import magnet_hash
 
@@ -26,7 +27,7 @@ class OfflineQueue:
         return bool(self.account and digest and row.get("account") == self.account
                     and row.get("record_id") == f"115:{self.account}:{digest}")
 
-    def submit(self, uri, title="", target=None, *, retry=False):
+    def submit(self, uri, title="", target=None, *, retry=False, channel=""):
         digest = magnet_hash(uri)
         if not digest:
             return {"success": False, "message": "需要含有效 BTIH 的磁力链接"}
@@ -50,7 +51,7 @@ class OfflineQueue:
                         "message": "任务等待确认" if row["status"] == "submitting" else "离线失败，可在历史中重试"}
             if not row:
                 row = {"record_id": record_id, "account": self.account, "url": uri.strip(),
-                       "resource_type": "magnet", "drive": "115", "title": title or digest,
+                       "resource_type": "magnet", "channel": channel, "drive": "115", "title": title or digest,
                        "time": datetime.now().isoformat(timespec="seconds"), "save_path": self.path,
                        "targets": [target] if target else [], "source": "subscribe" if target else "manual"}
                 if self.library:
@@ -87,9 +88,14 @@ class OfflineQueue:
         job = row["organize"]
         try:
             if "actions" not in job:
-                files = task_files(self.drive, job["task"], row["save_path"])
+                sizes = {}
+                files = task_files(self.drive, job["task"], row["save_path"], sizes)
                 media = next((t["media"] for t in row["targets"] if t.get("media")), {})
-                job["actions"] = build_plan(files, job["root"], media)
+                details = {}
+                job["actions"] = build_plan(files, job["root"], media, details)
+                for fid, info in details.items():
+                    info["size"] = sizes.get(fid, 0)
+                job["video_details"] = details
                 self.history.put_record(row)
             actions = job["actions"]
             for index in range(job.get("placed", 0), len(actions)):
@@ -100,14 +106,29 @@ class OfflineQueue:
                     raise RuntimeError(f"已完成 {index}/{len(actions)} 项，处理 {action[2]}/{action[3]} 时失败：{exc}") from exc
                 job["placed"] = index + 1
                 self.history.put_record(row)
-            job.update(state="done", message="已整理")
+            job.update(state="done", message="已整理", finished_at=datetime.now().isoformat(timespec="seconds"))
             self.history.put_record(row)
+            self._sync_platform_history(row)
             return self.clean_directories(row)
         except Exception as exc:
             job.update(state="error", message=str(exc))
             logger.warning(f"115 整理失败：{row.get('title') or row['record_id']} — {exc}")
         self.history.put_record(row)
         return {"success": job["state"] == "done", "message": job["message"]}
+
+    def _sync_platform_history(self, row):
+        job = row.get("organize") or {}
+        confirmed = len(job.get("actions", [])) if job.get("state") == "done" else job.get("placed", 0)
+        start = job.get("history_synced", 0)
+        if confirmed <= start:
+            return
+        try:
+            record_placements(row, start, confirmed)
+        except Exception as exc:
+            logger.warning(f"115 整理历史登记失败，将在刷新时重试：{exc}")
+            return
+        job["history_synced"] = confirmed
+        self.history.put_record(row)
 
     def clean_directories(self, row, protected_paths=()):
         """为已整理记录清理残留目录，清理失败后可独立重试。"""
@@ -130,6 +151,8 @@ class OfflineQueue:
                 if row["status"] == "completed":
                     if row.get("organize", {}).get("state") == "ready":
                         self.organize(row)
+                    else:
+                        self._sync_platform_history(row)
                     self._advance(row)
             if not pending:
                 return

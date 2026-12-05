@@ -214,7 +214,7 @@ class CloudSubscribe(_PluginBase):
             results = []
             for value in values:
                 entry = value if isinstance(value, dict) else {"url": value}
-                results.append(self.queue.submit(entry.get("url"), entry.get("title") or ""))
+                results.append(self.queue.submit(entry.get("url"), entry.get("title") or "", channel=entry.get("source") or ""))
             return {"success": all(r["success"] for r in results), "data": results,
                     "message": "；".join(dict.fromkeys(r["message"] for r in results))}
 

@@ -97,6 +97,51 @@ class OfflineOrganizationTest(PluginCase):
         effective = manager.recommend_name.call_args.args[1]
         self.assertEqual((effective.title, effective.year), ("作品", "2023"))
 
+    def test_refresh_backfills_only_confirmed_videos_and_can_replay(self):
+        from sqlalchemy import Boolean, Column, Integer, String, create_engine
+        from sqlalchemy.orm import declarative_base, sessionmaker
+
+        base = declarative_base()
+
+        class TransferHistory(base):
+            __tablename__ = "transferhistory"
+            id = Column(Integer, primary_key=True)
+            src = Column(String)
+            dest = Column(String)
+            episodes = Column(String)
+            title = Column(String)
+            status = Column(Boolean)
+
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        base.metadata.create_all(engine)
+        sessions = sessionmaker(bind=engine)
+        plugin = self.plugin
+        queue = plugin.queue
+        queue.submit(magnet("B"))
+        row = queue.history.list_all()[0]
+        row.update(status="completed", targets=[{"media": {"title": "梦想协奏曲", "type": "电视剧"}, "episodes": [1, 2], "applied": True}],
+                   organize={"state": "error", "placed": 1, "actions": [
+                       ["11", "9", "/Library", "梦想协奏曲 S03E01.mkv"],
+                       ["12", "9", "/Library", "梦想协奏曲 S03E01.zh.srt"],
+                       ["13", "9", "/Library", "梦想协奏曲 S03E02.mkv"]]})
+        queue.history.put_record(row)
+        with patch.dict(sys.modules, {"app.db.models.transferhistory": SimpleNamespace(TransferHistory=TransferHistory)}), patch(
+                "app.db.SessionFactory", sessions):
+            plugin.refresh()
+            with sessions() as db:
+                self.assertEqual(db.query(TransferHistory).one().episodes, "E01")
+            row["organize"].update(state="done")
+            queue.history.put_record(row)
+            plugin.refresh()
+            plugin.refresh()
+            with sessions() as db:
+                entries = db.query(TransferHistory).order_by(TransferHistory.id).all()
+                self.assertEqual([(e.title, e.episodes, e.status) for e in entries],
+                                 [("梦想协奏曲", "E01", True), ("梦想协奏曲", "E02", True)])
+        self.drive.place_item.assert_not_called()
+        self.drive.get_offline_task_list_snapshot.assert_not_called()
+
     def test_name_collision_does_not_move(self):
         service = self.mod("drive.p115.files").P115FileService(self.drive)
         self.drive.get_pid_by_path.return_value = 9

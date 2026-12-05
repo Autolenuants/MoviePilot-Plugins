@@ -62,7 +62,7 @@ async function search() {
   }
 }
 function submit(row) {
-  return run(() => api.post("sync/manual", { resources: [{ url: row.url, title: row.title }] }))
+  return run(() => api.post("sync/manual", { resources: [{ url: row.url, title: row.title, source: row.source }] }))
 }
 async function manual() {
   const result = await run(() =>

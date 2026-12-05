@@ -10,7 +10,7 @@ from ..utils.file_parser import MediaFileParser as Parser
 _BONUS_DIRECTORIES = {"特典映像", "映像特典", "menu", "menus", "fonts", "scans", "cds", "ncop", "nced"}
 
 
-def task_files(drive, task, staging):
+def task_files(drive, task, staging, sizes=None):
     parent = str(task.get("parent_id") or "")
     root = str(task.get("file_id") or "")
     if not root.isdecimal() or int(root) == 0 or str(drive.get_pid_by_path(staging, mkdir=False)) != parent:
@@ -34,11 +34,13 @@ def task_files(drive, task, staging):
             pending.extend((i, child) for i in entries(child)
                            if not (i.get("is_dir") and str(i.get("name", "")).strip().casefold() in _BONUS_DIRECTORIES))
         else:
+            if sizes is not None:
+                sizes[str(item["id"])] = int(item.get("size") or 0)
             files.append((str(item["id"]), cid, item["name"]))
     return files
 
 
-def build_plan(files, root, media):
+def build_plan(files, root, media, details=None):
     from app.chain.media import MediaChain
     from app.core.context import MediaInfo
     from app.core.metainfo import MetaInfo
@@ -105,6 +107,14 @@ def build_plan(files, root, media):
             path = path.with_suffix(extension)
         destination = str(path.parent)
         actions.append((fid, parent, destination, path.name))
+        if details is not None:
+            poster = getattr(info, "get_poster_image", None)
+            image = poster() if callable(poster) else None
+            details[str(fid)] = {"source_name": name, "title": media.get("title") or title,
+                                 "type": kind.value, "year": str(media.get("year") or getattr(info, "year", "") or ""),
+                                 "tmdb_id": media.get("tmdb_id") or getattr(info, "tmdb_id", None),
+                                 "image": image if isinstance(image, str) else None,
+                                 "season": season if episode is not None else None, "episode": episode}
         stem = PurePosixPath(name).stem
         for sid, sp, subtitle in files:
             if sp == parent and Parser.is_subtitle(subtitle) and subtitle.startswith(stem + "."):

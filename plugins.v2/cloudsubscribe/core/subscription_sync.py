@@ -104,7 +104,7 @@ class SubscriptionSync:
                                 "media_source": source, "media_id": media_id,
                                 "custom_words": getattr(sub, "custom_words", None),
                                 "media_category": getattr(sub, "media_category", None)}}
-            result = queue.submit(row["url"], row["title"], target)
+            result = queue.submit(row["url"], row["title"], target, channel=row.get("source") or "")
             if result["success"]:
                 wanted -= covered
                 if not wanted:
