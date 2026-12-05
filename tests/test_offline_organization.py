@@ -31,6 +31,41 @@ class OfflineOrganizationTest(PluginCase):
         self.assertEqual(plugin.history()["data"][0]["organization"], "已整理，已清理 2 个空目录")
         drive.clean_task_directories.assert_called_once()
 
+    def test_dbd_season_pack_recognized_once_and_resumed_after_move_failure(self):
+        from app.schemas.types import MediaType
+
+        plugin = self.plugin
+        queue = plugin.queue
+        queue.library = "/Library"
+        queue.submit(magnet("D"), "BanG Dream!", {
+            "identity": [7, "电视剧", "themoviedb:69236", 3], "episodes": list(range(1, 14)),
+            "media": {"title": "梦想协奏曲", "type": "电视剧", "season": 3, "tmdb_id": 69236},
+        })
+        self.drive.get_offline_task_list_snapshot.return_value = {"refresh_ok": True, "tasks": [
+            {"id": "D" * 40, "file_id": "11", "parent_id": "9", "state": "completed"}]}
+        pack = [{"id": str(100 + ep), "name": f"[DBD-Raws][BanG Dream! 3rd Season][{ep:02d}][1080p].mkv"}
+                for ep in range(1, 14)]
+        pack.append({"id": "200", "name": "特典映像", "is_dir": True})
+        tree = {"9": [{"id": "11", "name": "全集", "is_dir": True}], "11": pack}
+        self.drive.list_files_by_cid_checked.side_effect = lambda cid: (True, tree[cid])
+        self.drive.clean_task_directories.return_value = 0
+        self.drive.place_item.side_effect = [None, RuntimeError("目标目录存在同名文件")]
+        recognized = SimpleNamespace(title="梦想协奏曲", year=2017, type=MediaType.TV)
+        manager = MagicMock()
+        manager.recommend_name.return_value = None
+        with patch.dict(sys.modules, {"app.modules.filemanager": SimpleNamespace(FileManagerModule=manager)}), patch.object(
+                self.mod("core.organize"), "recognize_media", return_value=recognized) as lookup:
+            plugin.refresh()
+            row = queue.history.list_all()[0]
+            self.assertIn("已完成 1/13 项", row["organize"]["message"])
+            first_id = self.drive.place_item.call_args_list[0].args[0]
+            self.drive.place_item.side_effect = None
+            self.assertTrue(plugin.retry(row)["success"])
+            lookup.assert_called_once()
+        calls = [call.args for call in self.drive.place_item.call_args_list]
+        self.assertEqual(sum(action[0] == first_id for action in calls), 1)
+        self.assertEqual({action[3] for action in calls}, {f"梦想协奏曲 - S03E{ep:02d}.mkv" for ep in range(1, 14)})
+
     def test_manual_movie_uses_recognized_chinese_title_in_selected_directory(self):
         from app.schemas.types import MediaType
         module = self.mod("core.organize")

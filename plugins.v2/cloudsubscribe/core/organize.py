@@ -7,6 +7,9 @@ from .media import localized_title, normalize_season, recognize_media
 from ..utils.file_parser import MediaFileParser as Parser
 
 
+_BONUS_DIRECTORIES = {"特典映像", "映像特典", "menu", "menus", "fonts", "scans", "cds", "ncop", "nced"}
+
+
 def task_files(drive, task, staging):
     parent = str(task.get("parent_id") or "")
     root = str(task.get("file_id") or "")
@@ -28,7 +31,8 @@ def task_files(drive, task, staging):
         item, cid = pending.pop()
         if item.get("is_dir"):
             child = str(item["id"])
-            pending.extend((i, child) for i in entries(child))
+            pending.extend((i, child) for i in entries(child)
+                           if not (i.get("is_dir") and str(i.get("name", "")).strip().casefold() in _BONUS_DIRECTORIES))
         else:
             files.append((str(item["id"]), cid, item["name"]))
     return files
@@ -45,6 +49,8 @@ def build_plan(files, root, media):
     subscribe = SimpleNamespace(**media, name=media.get("title")) if media else None
     actions = []
     skipped = []
+    recognition_cache = {}
+    identity = media.get("media_id") or media.get("tmdb_id")
     for fid, parent, name in files:
         if not Parser.is_video(name):
             continue
@@ -55,8 +61,13 @@ def build_plan(files, root, media):
         chinese_title = localized_title(media)
         recognized = None
         if not chinese_title or media.get("tmdb_id") or media.get("media_id"):
-            recognized = recognize_media(MediaChain(), meta=meta, mtype=kind, tmdb_id=media.get("tmdb_id"),
-                                         media_source=media.get("media_source"), media_id=media.get("media_id"))
+            key = (kind, identity) if identity else (kind, meta.name or name, getattr(meta, "year", None))
+            if key not in recognition_cache:
+                recognition_cache[key] = recognize_media(
+                    MediaChain(), meta=meta, mtype=kind, tmdb_id=media.get("tmdb_id"),
+                    media_source=media.get("media_source"), media_id=media.get("media_id"),
+                )
+            recognized = recognition_cache[key]
             chinese_title = chinese_title or localized_title(recognized) or localized_title(None, getattr(meta, "cn_name", None))
             if not media and recognized:
                 kind = recognized.type
@@ -102,6 +113,15 @@ def build_plan(files, root, media):
         if skipped:
             raise ValueError(f"{len(skipped)} 个视频未能整理；" + "；".join(skipped[:3]))
         raise ValueError("任务目录中没有受支持的视频文件：" + "、".join(f[2] for f in files[:3]))
-    if len({(a[2], a[3]) for a in actions}) != len(actions) or len({a[0] for a in actions}) != len(actions):
-        raise ValueError("多个文件对应相同目标或字幕归属不明确")
+    sources = {fid: name for fid, _, name in files}
+    destinations = {}
+    used_files = set()
+    for fid, _, directory, filename in actions:
+        target = (directory, filename)
+        if target in destinations:
+            raise ValueError(f"目标重名：{sources[destinations[target]]} 和 {sources[fid]} → {directory}/{filename}")
+        if fid in used_files:
+            raise ValueError(f"字幕匹配到多个视频：{sources[fid]}")
+        destinations[target] = fid
+        used_files.add(fid)
     return actions

@@ -3,6 +3,8 @@
 from datetime import datetime
 from threading import RLock
 
+from app.log import logger
+
 from .organize import build_plan, task_files
 from ..search.btih import magnet_hash
 
@@ -89,13 +91,21 @@ class OfflineQueue:
                 media = next((t["media"] for t in row["targets"] if t.get("media")), {})
                 job["actions"] = build_plan(files, job["root"], media)
                 self.history.put_record(row)
-            for action in job["actions"]:
-                self.drive.place_item(*action)
+            actions = job["actions"]
+            for index in range(job.get("placed", 0), len(actions)):
+                action = actions[index]
+                try:
+                    self.drive.place_item(*action)
+                except Exception as exc:
+                    raise RuntimeError(f"已完成 {index}/{len(actions)} 项，处理 {action[2]}/{action[3]} 时失败：{exc}") from exc
+                job["placed"] = index + 1
+                self.history.put_record(row)
             job.update(state="done", message="已整理")
             self.history.put_record(row)
             return self.clean_directories(row)
         except Exception as exc:
             job.update(state="error", message=str(exc))
+            logger.warning(f"115 整理失败：{row.get('title') or row['record_id']} — {exc}")
         self.history.put_record(row)
         return {"success": job["state"] == "done", "message": job["message"]}
 
