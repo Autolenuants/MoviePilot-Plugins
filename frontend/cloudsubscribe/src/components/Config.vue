@@ -59,23 +59,13 @@
         </template>
       </section>
       <section v-show="panel === 'filters'">
-        <v-select class="mt-4" v-model="config.search_source_order" label="搜索渠道" :items="sources" multiple chips />
-        <v-select v-model="source" label="编辑渠道过滤规则" :items="sources" />
-        <v-combobox
-          v-model="config[source + '_fansub_order']"
-          label="优先发布组（按选择顺序，可输入正则）"
-          :items="groups"
-          item-title="title"
-          item-value="value"
-          :return-object="false"
-          multiple
-          chips
-          closable-chips />
-        <v-text-field
-          v-for="[key, label] in filters"
-          :key="source + key"
-          v-model="config[source + key]"
-          :label="label" />
+        <GroupRules :config="config" :presets="groups" />
+        <details>
+          <summary>通用过滤正则</summary>
+          <div class="regex-fields">
+            <v-text-field v-for="[key, label] in filters" :key="key" v-model="config[key]" :label="label" />
+          </div>
+        </details>
       </section>
     </v-card-text>
     <v-alert v-if="message" :type="error ? 'error' : 'info'">{{ message }}</v-alert>
@@ -90,6 +80,7 @@
 
 <script setup>
 import { computed, onMounted, ref } from "vue"
+import GroupRules from "./GroupRules.vue"
 import { usePlugin } from "../api/usePlugin"
 
 const props = defineProps({ api: [Object, Function], pluginId: String })
@@ -98,13 +89,11 @@ const { api, busy, message, error, run } = usePlugin(props)
 const panel = ref("drive")
 const config = ref({})
 const groups = ref([])
-const source = ref("mikan")
-const sources = ["mikan", "animegarden", "anibt"]
 const rankings = ["mikan", "bangumi", "anilist", "tmdb", "douban", "maoyan", "netflix"]
 const filters = [
-  ["_exclude_re", "排除规则"],
-  ["_no_subs_re", "无字幕规则"],
-  ["_chinese_re", "中文字幕规则"],
+  ["exclude_re", "排除规则"],
+  ["no_subs_re", "无字幕规则"],
+  ["chinese_re", "中文字幕规则"],
 ]
 const loaded = ref(false)
 const dirs = ref(null)
@@ -152,5 +141,14 @@ async function checkQr() {
 }
 .settings-fields section > .v-btn {
   justify-self: start;
+}
+.regex-fields {
+  display: grid;
+  gap: 16px;
+  margin-top: 18px;
+}
+summary {
+  cursor: pointer;
+  font-weight: 600;
 }
 </style>

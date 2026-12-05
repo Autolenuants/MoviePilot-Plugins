@@ -3,7 +3,8 @@
 import re
 
 from ..search.subs_filter import (
-    DEFAULT_ANIME_EXCLUDE_RE, DEFAULT_CHINESE_RE, DEFAULT_NO_SUBS_RE, normalize_chinese_pattern, normalize_group_pattern,
+    DEFAULT_ANIME_EXCLUDE_RE, DEFAULT_BLOCKED_GROUPS, DEFAULT_CHINESE_RE, DEFAULT_NO_SUBS_RE,
+    FANSUB_PRESETS, normalize_chinese_pattern, normalize_group_pattern,
 )
 
 DEFAULT_AUTO_SUBSCRIBE_USERNAME = "115动漫离线助手"
@@ -15,45 +16,95 @@ DEFAULTS = {
     "search_proxy": "", "subscribe_filter_mode": "exclude", "include_subscribes": [],
     "exclude_subscribes": [], "auto_subscribe_enabled": False, "auto_subscribe_cron": "0 8 * * *",
 }
-for source in SOURCES:
-    DEFAULTS.update({f"{source}_fansub_order": [], f"{source}_exclude_re": DEFAULT_ANIME_EXCLUDE_RE,
-                     f"{source}_no_subs_re": DEFAULT_NO_SUBS_RE, f"{source}_chinese_re": DEFAULT_CHINESE_RE})
+DEFAULTS.update({
+    "exclude_re": DEFAULT_ANIME_EXCLUDE_RE, "no_subs_re": DEFAULT_NO_SUBS_RE, "chinese_re": DEFAULT_CHINESE_RE,
+    "fansub_order": [g["value"] for g in FANSUB_PRESETS if g["title"] in {
+        "LoliHouse", "VCB-Studio", "喵萌奶茶屋", "Nix-Raws", "ANI", "SweetSub", "Beatrice-Raws",
+    }],
+    "fansub_block": list(DEFAULT_BLOCKED_GROUPS), "custom_groups": [], "hidden_groups": [],
+})
+_RULE_ALIASES = {"exclude_re": ("exclude_re", "filter_exclude"), "no_subs_re": ("no_subs_re", "fansub_exclude"),
+                 "chinese_re": ("chinese_re",), "fansub_order": ("fansub_order", "fansub_priority", "fansubs")}
+
+
+def migrate_rules(raw, sources):
+    """旧渠道按首选平台顺序合并组名单，正则采用首个自定义值。"""
+    updates = {}
+    for key, aliases in _RULE_ALIASES.items():
+        if key in raw:
+            continue
+        values = []
+        for source in sources:
+            value = next((raw[f"{source}_{alias}"] for alias in aliases if raw.get(f"{source}_{alias}")), None)
+            if value:
+                values.append(value)
+        if not values:
+            continue
+        if key == "fansub_order":
+            order = []
+            custom = []
+            for group_list in values:
+                for item in group_list if isinstance(group_list, list) else []:
+                    pattern = item.get("value") or item.get("title") if isinstance(item, dict) else item
+                    pattern = normalize_group_pattern(str(pattern or "").strip())
+                    if not pattern:
+                        continue
+                    if pattern not in order:
+                        order.append(pattern)
+                        if isinstance(item, dict):
+                            custom.append({"title": item.get("title") or pattern, "value": pattern})
+            if order:
+                updates["fansub_order"] = order
+                if custom:
+                    updates["custom_groups"] = custom
+        else:
+            if key == "chinese_re":
+                values = [normalize_chinese_pattern(v) for v in values]
+            updates[key] = next((v for v in values if v != DEFAULTS[key]), DEFAULTS[key])
+    return updates
 
 
 def clean_config(raw):
-    """沿用已保存的账号、目标路径、订阅及渠道设置。"""
+    """读取统一规则并保留各渠道的连接设置。"""
+    raw = raw or {}
     config = dict(DEFAULTS)
-    for key, value in (raw or {}).items():
-        if key in DEFAULTS or key.startswith(("auto_subscribe_", *(source + "_" for source in SOURCES))):
+    old_keys = {f"{source}_{alias}" for source in SOURCES for aliases in _RULE_ALIASES.values() for alias in aliases}
+    for key, value in raw.items():
+        if key not in old_keys and (key in DEFAULTS or key.startswith(("auto_subscribe_", *(s + "_" for s in SOURCES)))):
             config[key] = value
-    order = config.get("search_source_order")
+    order = config["search_source_order"]
     if isinstance(order, str):
         order = order.split(",")
-    config["search_source_order"] = list(dict.fromkeys(key for key in order or [] if key in SOURCES))
-    if not config["search_source_order"]:
-        config["search_source_order"] = list(SOURCES)
-    for source in SOURCES:
-        key = f"{source}_chinese_re"
-        config[key] = normalize_chinese_pattern(config[key])
-        for modern, old in (("exclude_re", "filter_exclude"), ("no_subs_re", "fansub_exclude")):
-            key = f"{source}_{modern}"
-            if key not in (raw or {}) and (raw or {}).get(f"{source}_{old}"):
-                config[key] = raw[f"{source}_{old}"]
-        key = f"{source}_fansub_order"
-        values = config[key] or config.get(f"{source}_fansub_priority") or config.get(f"{source}_fansubs") or []
-        config[key] = [normalize_group_pattern(str(item.get("value") or item.get("title") or "")
-                                               if isinstance(item, dict) else str(item))
-                       for item in values] if isinstance(values, (list, tuple)) else []
+    order = list(dict.fromkeys(s for s in order or [] if s in SOURCES))
+    config["search_source_order"] = order
+    config.update(migrate_rules(raw, order + [s for s in SOURCES if s not in order]))
+    for key in ("fansub_block", "fansub_order", "hidden_groups"):
+        config[key] = list(dict.fromkeys(config[key]))
+    config["fansub_order"] = [v for v in config["fansub_order"] if v not in config["fansub_block"]]
+    known = {g["value"] for g in FANSUB_PRESETS}
+    custom = {g["value"]: g for g in config["custom_groups"] if g["value"] not in known}
+    for pattern in config["fansub_order"] + config["fansub_block"]:
+        if pattern not in known:
+            custom.setdefault(pattern, {"title": pattern, "value": pattern})
+    config["custom_groups"] = list(custom.values())
     return config
 
 
 def validate_config(config):
-    for source in SOURCES:
-        for key in ("exclude_re", "chinese_re", "no_subs_re", "fansub_order"):
-            value = config.get(f"{source}_{key}")
-            for pattern in value if isinstance(value, list) else [value]:
-                if pattern:
-                    re.compile(pattern, re.I)
+    if not config["search_source_order"]:
+        raise ValueError("请至少启用一个搜索平台")
+    for group in config["custom_groups"]:
+        if not group["title"].strip() or not group["value"].strip():
+            raise ValueError("自定义字幕组需要名称和匹配正则")
+        try:
+            re.compile(group["value"], re.I)
+        except re.error as exc:
+            raise ValueError(f"{group['title']} 的正则无效：{exc}") from exc
+    for key in ("exclude_re", "chinese_re", "no_subs_re", "fansub_order", "fansub_block"):
+        value = config[key]
+        for pattern in value if isinstance(value, list) else [value]:
+            if pattern:
+                re.compile(pattern, re.I)
     path = config.get("p115_transfer_path") or "/"
     if not isinstance(path, str) or not path.startswith("/") or "://" in path or ".." in path.split("/"):
         raise ValueError("请输入以 / 开头的 115 目录")

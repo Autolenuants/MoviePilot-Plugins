@@ -104,12 +104,17 @@ class CloudSubscribe(_PluginBase):
 
     def save_settings(self, payload: dict):
         with self._lock:
-            config = clean_config({**self._applied_config, **payload})
             try:
+                from .core.config import SOURCES, migrate_rules
+                order = self._applied_config["search_source_order"]
+                legacy = migrate_rules(payload, order + [s for s in SOURCES if s not in order])
+                if "custom_groups" in legacy:
+                    legacy["custom_groups"] = self._applied_config["custom_groups"] + legacy["custom_groups"]
+                config = clean_config({**self._applied_config, **legacy, **payload})
                 validate_config(config)
                 for key in ("cron", "auto_subscribe_cron"):
                     CronTrigger.from_crontab(config[key], timezone=settings.TZ)
-            except (TypeError, ValueError, re.error) as exc:
+            except (KeyError, TypeError, ValueError, re.error) as exc:
                 return {"success": False, "message": str(exc)}
             if self._scheduler:
                 self._scheduler.shutdown(wait=False)

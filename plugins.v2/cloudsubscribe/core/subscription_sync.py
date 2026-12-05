@@ -40,11 +40,11 @@ class SubscriptionSync:
 
     def search(self, query):
         results = []
-        for key in self.config["search_source_order"]:
+        for rank, key in enumerate(self.config["search_source_order"]):
             provider = self.registry.get(key)
             if provider:
                 try:
-                    results.extend(provider.search(query))
+                    results.extend({**item, "source_rank": rank} for item in provider.search(query))
                 except Exception as exc:
                     logger.warning(f"{key} 检索失败：{exc}")
         if query.subscribe is not None:

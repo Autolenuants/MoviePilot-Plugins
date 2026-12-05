@@ -55,17 +55,33 @@ def normalize_group_pattern(pattern: str) -> str:
     return ANI_PATTERN if pattern == LEGACY_ANI else pattern
 
 
-_BLOCKED_GROUP = re.compile(
-    r"极影|極影|(?<![A-Za-z0-9])(?:KTXP|JY[ ._-]*Fan[ ._-]*Subs?|DBD[ ._-]*(?:Raws?|[制製]作[组組]))(?![A-Za-z0-9])",
-    re.I,
+DEFAULT_BLOCKED_GROUPS = (
+    r"极影|極影|(?<![A-Za-z0-9])(?:KTXP|JY[ ._-]*Fan[ ._-]*Subs?)(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])DBD[ ._-]*(?:Raws?|[制製]作[组組])(?![A-Za-z0-9])",
 )
+FANSUB_PRESETS.extend({"title": title, "value": pattern} for title, pattern in (
+    ("极影字幕社", DEFAULT_BLOCKED_GROUPS[0]), ("DBD-Raws", DEFAULT_BLOCKED_GROUPS[1]),
+    ("天月字幕组", "天月字幕|Amatsuki"), ("星空字幕组", "星空字幕|XKsub"),
+    ("幻之字幕组", "幻之字幕|Mabors"), ("风之圣殿", "风之圣殿|風之聖殿|FZSD"),
+    ("诸星字幕组", "诸星字幕|諸星字幕|Moroboshi"), ("枫叶字幕组", "枫叶字幕|楓葉字幕|Maplesub"),
+    ("织梦字幕组", "织梦字幕|織夢字幕|DreamSub"),
+    ("猎户手抄", "猎户手抄|獵戶手抄"), ("桜井字幕组", "桜井字幕|樱井字幕|櫻井字幕"),
+    ("百冬练习组", "百冬练习|百冬練習"), ("氢气烤肉架", "氢气烤肉架|氫氣烤肉架"),
+    ("漫猫字幕组", "漫猫字幕|漫貓字幕|Comicat"),
+    ("DHR 动研字幕组", r"DHR|動研字幕|动研字幕"), ("恶魔岛字幕组", "恶魔岛字幕|惡魔島字幕|EMD"),
+    ("YYQ 字幕组", r"YYQ"), ("六四位元", "六四位元|64BitsSub"),
+    ("虹咲学园烤肉同好会", "虹咲学园|虹咲學園"), ("驯兽师联盟", "驯兽师联盟|馴獸師聯盟"),
+))
+FANSUB_PRESETS.extend({"title": name, "value": rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])"}
+                      for name in ("FS-Raw", "LittleBakas!", "U2-Rip", "ANK-Raws", "Ohys-Raws", "Yousei-raws",
+                                   "YURASUKA", "Doki", "Commie", "SubsPlease", "Erai-raws"))
 _EXTERNAL_SUBS = re.compile(r"外[挂掛]|外置|(?:无|無|未)[内內][嵌封置]|字幕[包檔档]|external(?:[ ._-]*subs?)?|sidecar(?:[ ._-]*subs?)?", re.I)
 _INCLUDED_SUBS = re.compile(r"[内內][嵌封置建]|硬字幕|软字幕|軟字幕|(?:hard|soft)[ ._-]*sub(?:bed|s)?|embedded|burn(?:ed|t)[ ._-]*in", re.I)
 
 
-def _has_included_subtitles(title: str, group: str) -> bool:
+def _has_included_subtitles(title: str) -> bool:
     return bool(_INCLUDED_SUBS.search(title) and not (
-        _BLOCKED_GROUP.search(f"{group} {title}") or _EXTERNAL_SUBS.search(title)
+        _EXTERNAL_SUBS.search(title)
         or re.search(DEFAULT_NO_SUBS_RE, title, re.I)
     ))
 
@@ -281,7 +297,7 @@ def anime_is_excluded(
         exclude_re
         if exclude_re is not None
         else (
-                cfg.get(f"{prefix}_exclude_re")
+                cfg.get("exclude_re") or cfg.get(f"{prefix}_exclude_re")
                 or cfg.get(f"{prefix}_filter_exclude")
                 or cfg.get("anime_exclude_re")
                 or DEFAULT_ANIME_EXCLUDE_RE
@@ -323,13 +339,15 @@ def fansub_priority(
     title = str(title or "")
     cfg = config or {}
 
-    if not _has_included_subtitles(title, group):
+    if any(re.search(pattern, f"{group} {title}", re.I) for pattern in cfg.get("fansub_block", DEFAULT_BLOCKED_GROUPS)):
+        return None
+    if not _has_included_subtitles(title):
         return None
     exclude_pattern = (
         no_subs_re
         if no_subs_re is not None
         else (
-                cfg.get(f"{prefix}_no_subs_re")
+                cfg.get("no_subs_re") or cfg.get(f"{prefix}_no_subs_re")
                 or cfg.get(f"{prefix}_fansub_exclude")
                 or cfg.get("mikan_no_subs_re")
                 or DEFAULT_NO_SUBS_RE
@@ -339,7 +357,7 @@ def fansub_priority(
         chinese_re
         if chinese_re is not None
         else (
-                cfg.get(f"{prefix}_chinese_re")
+                cfg.get("chinese_re") or cfg.get(f"{prefix}_chinese_re")
                 or cfg.get("mikan_chinese_re")
                 or DEFAULT_CHINESE_RE
         )
@@ -364,6 +382,8 @@ def fansub_priority(
                 or cfg.get("mikan_fansub_order")
         )
     )
+    if fansub_order is None and "fansub_order" in cfg:
+        raw_order = cfg["fansub_order"]
     if raw_order and isinstance(raw_order, (list, tuple)):
         fansub_list = []
         for item in raw_order:
@@ -380,6 +400,9 @@ def fansub_priority(
                 continue
             if matched:
                 return 1001 + len(fansub_list) - index
+
+    if "fansub_order" in cfg:
+        return 40
 
     for index, pattern in enumerate(DEFAULT_FANSUB_ORDER):
         if re.search(pattern, tags, re.I) or re.search(pattern, title, re.I):
@@ -442,6 +465,7 @@ def sort_candidates(resources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             int(item.get("coverage_rank") if item.get("coverage_rank") is not None else 1),
             -int(item.get("season_alignment") or 0),
             -int(item.get("fansub_priority") or 0),
+            int(item.get("source_rank") or 0),
             -len(item.get("episodes") or []),
             -int(item.get("platform_priority") or 0),
         ),

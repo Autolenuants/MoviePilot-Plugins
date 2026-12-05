@@ -43,7 +43,7 @@ class PendingMagnetIdentity(PluginCase):
         self.assertNotIn("quark_cookie", config)
         self.assertEqual(config["p115_transfer_path"], "/Anime")
         self.assertTrue(config["cookies"].startswith("UID=123"))
-        self.assertEqual(config["mikan_fansub_order"], [self.mod("search.subs_filter").ANI_PATTERN])
+        self.assertEqual(config["fansub_order"], [self.mod("search.subs_filter").ANI_PATTERN])
         self.assertEqual(self.plugin.history()["data"][0]["title"], "旧记录")
         self.drive.add_offline_download.assert_not_called()
 

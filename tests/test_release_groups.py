@@ -31,6 +31,42 @@ class ReleaseGroups(PluginCase):
             marker = client.subtitle_marker({"subtitle": mode, "language": ["CHS"]})
             self.assertEqual(bool(rules.filter_fansubs([{"title": "[ANI] 示例", "filter_title": "[ANI] 示例" + marker}])), expected)
 
+    def test_shared_editor_lists_and_platform_order(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        settings = self.mod("core.config")
+        rules = self.mod("search.subs_filter")
+        config = settings.clean_config({"search_source_order": ["anibt", "mikan"],
+                                        "anibt_fansub_order": [{"title": "新组", "value": "NewSub"}],
+                                        "mikan_fansub_order": ["LoliHouse", "NewSub"],
+                                        "anibt_exclude_re": "first", "mikan_exclude_re": "second"})
+        self.assertEqual(config["fansub_order"], ["NewSub", "LoliHouse"])
+        self.assertEqual(config["exclude_re"], "first")
+        self.assertEqual(config["custom_groups"], [{"title": "新组", "value": "NewSub"}])
+        config["fansub_block"] = ["LoliHouse"]
+        config = settings.clean_config(config)
+        self.assertEqual(settings.clean_config(config), config)
+        for source in settings.SOURCES:
+            score = lambda group: rules.fansub_priority(f"[{group}] Show [简中内封]", config=config, prefix=source)
+            self.assertIsNone(score("NewSub & LoliHouse"))
+            self.assertGreater(score("NewSub"), score("VCB-Studio"))
+            self.assertEqual(score("VCB-Studio"), score("Unknown"))
+            self.assertIsNotNone(score("DBD-Raws"))
+        self.assertFalse(self.plugin.save_settings({"custom_groups": [{"title": "不合法", "value": "("}]})["success"])
+        sync = self.plugin.sync
+        sync.config["search_source_order"] = ["anibt", "mikan"]
+        providers = {}
+        for key in sync.config["search_source_order"]:
+            providers[key] = MagicMock()
+            providers[key].search.return_value = [{"source": key, "url": magnet("A"), "episodes": [1]}]
+        sync.registry = MagicMock()
+        sync.registry.get.side_effect = providers.get
+        query = SimpleNamespace(subscribe=None)
+        self.assertEqual(sync.search(query)[0]["source"], "anibt")
+        sync.config["search_source_order"].reverse()
+        self.assertEqual(sync.search(query)[0]["source"], "mikan")
+
     def test_rss_skips_http_attachment_without_btih(self):
         client = self.mod("search.mikan.client").MikanClient()
         rss = "<rss><channel><item><title>Example</title><enclosure url='https://example.org/a.torrent'/>{}</item></channel></rss>"
