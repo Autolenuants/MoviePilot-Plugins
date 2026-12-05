@@ -1,5 +1,6 @@
 """115 目录、文件查询和文件变更能力。"""
 
+from pathlib import PurePosixPath
 from typing import Any, List, Optional, Tuple
 
 from app.log import logger
@@ -229,6 +230,55 @@ class P115FileService(OwnerDelegator):
         """清空路径缓存"""
         self.path_cache.clear()
 
+    def clean_task_directories(self, task: dict, staging: str, protected_paths: list[str]) -> int:
+        """按任务 ID 定位来源目录，自底向上将仍为空的目录移入回收站。"""
+        parent = str(task.get("parent_id"))
+        root = str(task.get("file_id"))
+        if (not root.isdecimal() or int(root) <= 0 or root == parent or not parent.isdecimal()
+                or str(self.get_pid_by_path(staging, mkdir=False)) != parent):
+            raise ValueError("无法确认离线任务的来源目录")
+
+        def entries(cid):
+            ok, rows = self.list_files_by_cid_checked(cid)
+            if not ok:
+                raise RuntimeError("无法检查目录内容，请重试清理")
+            return rows
+
+        item = next((entry for entry in entries(parent) if str(entry["id"]) == root), None)
+        if not item or not item.get("is_dir"):
+            return 0
+
+        protected = {PurePosixPath(path) for path in protected_paths if path}
+        seen = {parent, "0"}
+
+        def prune(directory, path, parent_id):
+            cid = str(directory["id"])
+            if not cid.isdecimal() or int(cid) <= 0 or cid in seen:
+                raise ValueError("115 返回了无效的任务目录 ID")
+            seen.add(cid)
+            if path in protected:
+                return 0
+            children = entries(cid)
+            removed = 0
+            for child in children:
+                if child.get("is_dir"):
+                    removed += prune(child, path / child["name"], cid)
+            if children and not removed:
+                return 0
+            if not any(str(item["id"]) == cid and item.get("is_dir") and item["name"] == directory["name"]
+                       for item in entries(parent_id)):
+                return removed
+            if entries(cid):
+                return removed
+            response = self._rate_limited_call(
+                self.client.fs_delete, int(cid), max_retries=0, **self._ios_request_kwargs(app=False)
+            )
+            if not response or not response.get("state"):
+                raise RuntimeError("115 未确认空目录已移入回收站，请重试清理")
+            self.clear_path_cache()
+            return removed + 1
+
+        return prune(item, PurePosixPath(staging) / item["name"], parent)
 
     def place_item(self, file_id: str, parent_id: str, target_path: str, name: str):
         """按稳定文件 ID 移动并改名，重复调用可从移动完成处继续。"""

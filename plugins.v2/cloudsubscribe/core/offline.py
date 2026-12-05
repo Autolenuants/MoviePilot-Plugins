@@ -92,10 +92,25 @@ class OfflineQueue:
             for action in job["actions"]:
                 self.drive.place_item(*action)
             job.update(state="done", message="已整理")
+            self.history.put_record(row)
+            return self.clean_directories(row)
         except Exception as exc:
             job.update(state="error", message=str(exc))
         self.history.put_record(row)
         return {"success": job["state"] == "done", "message": job["message"]}
+
+    def clean_directories(self, row, protected_paths=()):
+        """为已整理记录清理残留目录，清理失败后可独立重试。"""
+        job = row["organize"]
+        try:
+            count = self.drive.clean_task_directories(
+                job["task"], row["save_path"], [job["root"], self.path, self.library, *protected_paths]
+            )
+            job.update(cleaned=True, message=f"已整理，已清理 {count} 个空目录" if count else "已整理")
+        except Exception as exc:
+            job.update(cleaned=False, message=f"已整理，空目录清理失败：{exc}")
+        self.history.put_record(row)
+        return {"success": job["cleaned"], "message": job["message"]}
 
     def refresh(self):
         with self.lock:

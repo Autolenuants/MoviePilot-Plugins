@@ -18,6 +18,7 @@ class OfflineOrganizationTest(PluginCase):
             "9": [{"id": "11", "name": "Pack", "is_dir": True}, {"id": "99", "name": "Other.mkv"}],
             "11": [{"id": "12", "name": "Example.S01E03.mkv"}, {"id": "13", "name": "Example.S01E03.zh.srt"}],
         }[cid])
+        drive.clean_task_directories.return_value = 2
         manager = MagicMock()
         manager.recommend_name.return_value = "Example/Season 1/Example - S01E03.mkv"
         with patch.dict(sys.modules, {"app.modules.filemanager": SimpleNamespace(FileManagerModule=manager)}):
@@ -26,7 +27,8 @@ class OfflineOrganizationTest(PluginCase):
         self.assertEqual([call.args for call in drive.place_item.call_args_list], [
             ("12", "11", "/Library/电视剧/Example/Season 1", "Example - S01E03.mkv"),
             ("13", "11", "/Library/电视剧/Example/Season 1", "Example - S01E03.zh.srt")])
-        self.assertEqual(plugin.history()["data"][0]["organization"], "已整理")
+        self.assertEqual(plugin.history()["data"][0]["organization"], "已整理，已清理 2 个空目录")
+        drive.clean_task_directories.assert_called_once()
 
     def test_name_collision_does_not_move(self):
         service = self.mod("drive.p115.files").P115FileService(self.drive)
@@ -53,3 +55,65 @@ class OfflineOrganizationTest(PluginCase):
             self.assertFalse(plugin.organize_history(row)["success"])
         self.drive.place_item.assert_called_once()
         self.drive.add_offline_download.assert_called_once()
+
+    def test_empty_task_directories_only_and_bottom_up(self):
+        service = self.mod("drive.p115.files").P115FileService(self.drive)
+        def folder(cid):
+            return {"id": cid, "name": cid, "is_dir": True}
+
+        tree = {"9": [folder("11"), folder("88")], "11": [folder("12"), folder("15"), folder("16")],
+                "12": [folder("13")], "13": [], "15": [{"id": "20", "name": "notes.txt"}], "16": []}
+        deleted = []
+        def recycle(func, cid, **kwargs):
+            self.assertEqual(func, self.drive.client.fs_delete)
+            self.assertEqual(tree[str(cid)], [])
+            deleted.append(str(cid))
+            for rows in tree.values():
+                rows[:] = [r for r in rows if r["id"] != str(cid)]
+            return {"state": True}
+
+        self.drive._ios_request_kwargs.return_value = {}
+        self.drive._rate_limited_call.side_effect = recycle
+        task = {"parent_id": "9", "file_id": "11"}
+        with patch.object(type(service), "get_pid_by_path", return_value=9), patch.object(
+                type(service), "list_files_by_cid_checked", side_effect=lambda cid: (True, tree[cid].copy())):
+            self.assertEqual(service.clean_task_directories(task, "/downloads", ["/downloads/11/16"]), 2)
+            self.assertEqual(deleted, ["13", "12"])
+            self.assertEqual(service.clean_task_directories(task, "/downloads", ["/downloads/11/16"]), 0)
+            tree["11"].clear()
+            self.assertEqual(service.clean_task_directories(task, "/downloads", []), 1)
+            self.assertEqual(service.clean_task_directories(task, "/downloads", []), 0)
+            self.assertEqual(deleted, ["13", "12", "11"])
+
+    def test_directory_read_error_never_deletes(self):
+        service = self.mod("drive.p115.files").P115FileService(self.drive)
+        with patch.object(type(service), "get_pid_by_path", return_value=9), patch.object(
+                type(service), "list_files_by_cid_checked", side_effect=[
+                    (True, [{"id": "11", "name": "Pack", "is_dir": True}]), (False, [])]):
+            with self.assertRaisesRegex(RuntimeError, "检查目录"):
+                service.clean_task_directories({"parent_id": "9", "file_id": "11"}, "/downloads", [])
+        self.drive._rate_limited_call.assert_not_called()
+
+    def test_file_added_during_cleanup_is_retained(self):
+        service = self.mod("drive.p115.files").P115FileService(self.drive)
+        parent = [{"id": "11", "name": "Pack", "is_dir": True}]
+        with patch.object(type(service), "get_pid_by_path", return_value=9), patch.object(
+                type(service), "list_files_by_cid_checked", side_effect=[
+                    (True, parent), (True, []), (True, parent), (True, [{"id": "12", "name": "new.txt"}])]):
+            self.assertEqual(service.clean_task_directories({"parent_id": "9", "file_id": "11"}, "/downloads", []), 0)
+        self.drive._rate_limited_call.assert_not_called()
+
+    def test_old_done_job_can_retry_cleanup_without_moving_files(self):
+        plugin = self.plugin
+        plugin.queue.submit(magnet("C"))
+        row = plugin.queue.history.list_all()[0]
+        row.update(status="completed", organize={"state": "done", "root": "/Library",
+                                                "task": {"file_id": "11", "parent_id": "9"}})
+        plugin.queue.history.put_record(row)
+        self.drive.clean_task_directories.side_effect = [RuntimeError("115 超时"), 1]
+        self.assertTrue(plugin.history()["data"][0]["can_clean"])
+        self.assertFalse(plugin.clean_history(row)["success"])
+        self.assertTrue(plugin.history()["data"][0]["can_clean"])
+        self.assertTrue(plugin.clean_history(row)["success"])
+        self.assertFalse(plugin.history()["data"][0]["can_clean"])
+        self.drive.place_item.assert_not_called()

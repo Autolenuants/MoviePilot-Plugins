@@ -226,6 +226,7 @@ class CloudSubscribe(_PluginBase):
                      "source": r.get("source"), "episodes": sorted({ep for t in r.get("targets") or []
                                                                    for ep in t["episodes"]}),
                      "can_organize": self._enabled and self.queue.owns(r) and r["status"] == "completed" and not r.get("organize"),
+                     "can_clean": self._enabled and self.queue.owns(r) and self._needs_cleanup(r),
                      "organization": (r.get("organize") or {}).get("message"),
                      "retry_organize": self.queue.owns(r) and (r.get("organize") or {}).get("state") == "error",
                      "retryable": self.queue.owns(r) and r["status"] in ("failed", "submitting")}
@@ -263,6 +264,19 @@ class CloudSubscribe(_PluginBase):
             row["organize"] = {"root": root, "task": task, "state": "ready"}
             self.queue.history.put_record(row)
             return self.queue.organize(row)
+
+    @staticmethod
+    def _needs_cleanup(row):
+        job = row.get("organize") or {}
+        return row["status"] == "completed" and job.get("state") == "done" and not job.get("cleaned")
+
+    def clean_history(self, payload: dict):
+        """清理当前账号已整理任务留下的空目录。"""
+        with self._lock, self.queue.lock:
+            row = self.queue.history.get_record(str(payload.get("record_id") or ""))
+            if not self._enabled or not row or not self.queue.owns(row) or not self._needs_cleanup(row):
+                return {"success": False, "message": "请选择当前账号已整理且待清理的任务"}
+            return self.queue.clean_directories(row, [self._applied_config.get("p115_media_path")])
 
     def retry(self, payload: dict):
         with self._lock:
@@ -303,6 +317,7 @@ class CloudSubscribe(_PluginBase):
             ("/cloud/directories", "GET", self.directories), ("/sync/start", "POST", self.run_sync),
             ("/resource/search_resources", "POST", self.search_resources), ("/sync/manual", "POST", self.submit),
             ("/offline", "GET", self.history), ("/offline/refresh", "POST", self.refresh),
+            ("/history/clean", "POST", self.clean_history),
             ("/history/retry", "POST", self.retry), ("/history/organize", "POST", self.organize_history),
         ]
         return [{"path": path, "methods": [method], "endpoint": endpoint, "auth": "bear",

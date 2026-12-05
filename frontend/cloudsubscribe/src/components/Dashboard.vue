@@ -34,6 +34,9 @@
             @click="historyAction(row, 'organize')">
             手动整理
           </v-btn>
+          <v-btn v-if="row.can_clean" :disabled="busy" @click="historyAction(row, 'clean')">
+            清理空目录
+          </v-btn>
           <v-btn v-if="row.retryable || row.retry_organize" :disabled="busy" @click="historyAction(row, 'retry')">
             {{ row.retry_organize ? "重试整理" : "重试" }}
           </v-btn>
