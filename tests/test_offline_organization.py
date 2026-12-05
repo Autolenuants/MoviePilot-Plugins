@@ -35,3 +35,21 @@ class OfflineOrganizationTest(PluginCase):
             with self.assertRaisesRegex(ValueError, "同名"):
                 service.place_item("19", "8", "/Library", "show.mkv")
         self.drive._rate_limited_call.assert_not_called()
+
+    def test_manual_action_recovers_old_completed_record_without_resubmission(self):
+        plugin = self.plugin
+        plugin._applied_config["p115_media_path"] = "/Library"
+        plugin.queue.submit(magnet("C"))
+        row = plugin.store.repositories.history.list_all()[0]
+        row["status"] = "completed"
+        plugin.store.repositories.history.put_record(row)
+        self.assertTrue(plugin.history()["data"][0]["can_organize"])
+        self.assertFalse(plugin.organize_history(row)["success"])
+        self.drive.get_offline_task_list_snapshot.return_value = {"refresh_ok": True, "tasks": [
+            {"id": "C" * 40, "state": "completed", "parent_id": "9", "file_id": "11"}]}
+        with patch("test_cloudsubscribe_v2.core.offline.task_files", return_value=[]), patch(
+                "test_cloudsubscribe_v2.core.offline.build_plan", return_value=[("11", "9", "/Library/电影", "A.mkv")]):
+            self.assertTrue(plugin.organize_history(row)["success"])
+            self.assertFalse(plugin.organize_history(row)["success"])
+        self.drive.place_item.assert_called_once()
+        self.drive.add_offline_download.assert_called_once()

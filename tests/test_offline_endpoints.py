@@ -9,7 +9,7 @@ class OfflineEndpoints(PluginCase):
         routes = {r["path"]: r for r in self.plugin.get_api()}
         self.assertEqual(set(routes), {"/config/load", "/config/save", "/qrcode", "/qrcode/check",
                                        "/cloud/directories", "/sync/start", "/resource/search_resources",
-                                       "/sync/manual", "/offline", "/offline/refresh", "/history/retry"})
+                                       "/sync/manual", "/offline", "/offline/refresh", "/history/retry", "/history/organize"})
         self.assertTrue(all(r["auth"] == "bear" for r in routes.values()))
         for name in ("/search/unlock", "/search/preview", "/strm/port_check", "/checkin/{provider}",
                      "/webhook/emby", "/sync/manual/resolve", "/history/upgrade", "/history/play/{item_id}"):

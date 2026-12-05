@@ -9,7 +9,7 @@
       <v-tab value="subscriptions" prepend-icon="mdi-calendar-sync">订阅</v-tab>
       <v-tab value="filters" prepend-icon="mdi-filter-outline">过滤规则</v-tab>
     </v-tabs>
-    <v-card-text v-if="loaded">
+    <v-card-text v-if="loaded" class="settings-fields">
       <section v-show="panel === 'drive'">
         <v-switch v-model="config.enabled" label="启用插件" color="primary" />
         <v-text-field v-model="config.cookies" label="115 Cookie" type="password" autocomplete="off" />
@@ -27,10 +27,9 @@
         <v-btn :disabled="busy" @click="browse(config.p115_transfer_path)">浏览已保存账号的目录</v-btn>
         <v-switch v-model="config.organize_after_transfer" label="离线完成后整理到媒体库" color="primary" />
         <v-text-field
-          v-if="config.organize_after_transfer"
           v-model="config.p115_media_path"
           label="115 媒体库目录"
-          hint="按电影、电视剧及 MoviePilot 命名模板整理新任务"
+          hint="自动整理与历史记录的手动整理共用此目录"
           persistent-hint />
         <v-list v-if="dirs">
           <v-list-item title="上一级" @click="browse(parent)" />
@@ -143,3 +142,15 @@ async function checkQr() {
   }
 }
 </script>
+
+<style scoped>
+.settings-fields section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  padding-block: 12px;
+}
+.settings-fields section > .v-btn {
+  justify-self: start;
+}
+</style>

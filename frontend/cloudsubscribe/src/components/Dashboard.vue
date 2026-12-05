@@ -26,7 +26,15 @@
             size="small">
             {{ states[row.status] || row.status || "旧版记录" }}
           </v-chip>
-          <v-btn v-if="row.retryable || row.retry_organize" :disabled="busy" @click="retry(row)">
+          <v-btn
+            v-if="row.can_organize"
+            :disabled="busy"
+            color="primary"
+            variant="tonal"
+            @click="historyAction(row, 'organize')">
+            手动整理
+          </v-btn>
+          <v-btn v-if="row.retryable || row.retry_organize" :disabled="busy" @click="historyAction(row, 'retry')">
             {{ row.retry_organize ? "重试整理" : "重试" }}
           </v-btn>
         </template>
@@ -87,12 +95,13 @@ async function sync() {
     message.value = result.message
   }
 }
-async function retry(row) {
-  const result = await run(() => api.post("history/retry", { record_id: row.record_id }))
-  if (result) {
-    await load()
-    message.value = result.message
-  }
+async function historyAction(row, action) {
+  const result = await run(() => api.post("history/" + action, { record_id: row.record_id }))
+  const feedback = message.value
+  const failed = error.value
+  await load()
+  message.value = result?.message || feedback
+  error.value = failed
 }
 onMounted(() => {
   load()

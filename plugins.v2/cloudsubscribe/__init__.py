@@ -225,6 +225,7 @@ class CloudSubscribe(_PluginBase):
                      "status": r.get("status"), "time": r.get("time"), "path": r.get("save_path"),
                      "source": r.get("source"), "episodes": sorted({ep for t in r.get("targets") or []
                                                                    for ep in t["episodes"]}),
+                     "can_organize": self._enabled and self.queue.owns(r) and r["status"] == "completed" and not r.get("organize"),
                      "organization": (r.get("organize") or {}).get("message"),
                      "retry_organize": self.queue.owns(r) and (r.get("organize") or {}).get("state") == "error",
                      "retryable": self.queue.owns(r) and r["status"] in ("failed", "submitting")}
@@ -236,6 +237,32 @@ class CloudSubscribe(_PluginBase):
             if self._enabled:
                 self.queue.refresh()
             return self.history()
+
+    def organize_history(self, payload: dict):
+        """只按当前账号的历史任务 ID 定位已下载的文件。"""
+        with self._lock, self.queue.lock:
+            row = self.store.repositories.history.get_record(str(payload.get("record_id") or ""))
+            if not self._enabled or not row or not self.queue.owns(row) or row["status"] != "completed":
+                return {"success": False, "message": "请选择当前 115 账号已完成的离线任务"}
+            if row.get("organize"):
+                return {"success": False, "message": row["organize"].get("message") or "任务已进入整理流程"}
+            root = self._applied_config.get("p115_media_path")
+            if not root or root.rstrip("/") == (row.get("save_path") or "/").rstrip("/"):
+                return {"success": False, "message": "请先在设置中保存独立的 115 媒体库目录"}
+            task = row.get("completed_task")
+            if not task:
+                snapshot = self.queue.drive.get_offline_task_list_snapshot(force=True)
+                if not snapshot["refresh_ok"]:
+                    return {"success": False, "message": "暂时无法读取 115 离线列表，请稍后重试"}
+                from .search.btih import magnet_hash
+                digest = magnet_hash(row["url"])
+                task = next((item for item in snapshot["tasks"]
+                             if item["id"] == digest and item["state"] == "completed"), None)
+            if not task or not task.get("file_id"):
+                return {"success": False, "message": "115 离线列表未返回该历史任务的文件 ID，无法定位文件"}
+            row["organize"] = {"root": root, "task": task, "state": "ready"}
+            self.queue.history.put_record(row)
+            return self.queue.organize(row)
 
     def retry(self, payload: dict):
         with self._lock:
@@ -276,7 +303,7 @@ class CloudSubscribe(_PluginBase):
             ("/cloud/directories", "GET", self.directories), ("/sync/start", "POST", self.run_sync),
             ("/resource/search_resources", "POST", self.search_resources), ("/sync/manual", "POST", self.submit),
             ("/offline", "GET", self.history), ("/offline/refresh", "POST", self.refresh),
-            ("/history/retry", "POST", self.retry),
+            ("/history/retry", "POST", self.retry), ("/history/organize", "POST", self.organize_history),
         ]
         return [{"path": path, "methods": [method], "endpoint": endpoint, "auth": "bear",
                  "summary": endpoint.__name__} for path, method, endpoint in routes]

@@ -117,6 +117,8 @@ class OfflineQueue:
                 if task is None:
                     continue
                 state = task["state"]
+                if state == "completed" and task.get("file_id"):
+                    row["completed_task"] = {k: task.get(k) for k in ("id", "file_id", "parent_id", "state")}
                 if state == "completed" and row.get("organize"):
                     row["organize"].update(state="ready", task=task)
                 if row["status"] != state:
