@@ -6,8 +6,7 @@
 ## 插件列表
 
 - [115网盘STRM助手](https://github.com/Autolenuants/MoviePilot-Plugins/tree/main/docs/p115strmhelper)：115网盘STRM生成一条龙服务。
-- [网盘订阅助手](docs/cloudsubscribe.md)：结合 MoviePilot 订阅功能，自动搜索网盘资源并同步缺失的电影和剧集；支持资源推荐、115
-  转存与离线下载、STRM、洗版、智能体、工作流和侧边栏页面。源码目录说明见[插件 README](plugins.v2/cloudsubscribe/README.md)。
+- [115动漫离线助手](docs/cloudsubscribe.md)：按发布组和字幕规则筛选动漫资源，将磁力链接离线到 115 网盘，并支持整理已完成的文件。
 
 ## 感谢
 

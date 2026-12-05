@@ -6,7 +6,7 @@ from ..search.subs_filter import (
     DEFAULT_ANIME_EXCLUDE_RE, DEFAULT_CHINESE_RE, DEFAULT_NO_SUBS_RE, normalize_group_pattern,
 )
 
-DEFAULT_AUTO_SUBSCRIBE_USERNAME = "网盘订阅助手"
+DEFAULT_AUTO_SUBSCRIBE_USERNAME = "115动漫离线助手"
 SOURCES = ("mikan", "animegarden", "anibt")
 DEFAULTS = {
     "organize_after_transfer": False, "p115_media_path": "",

@@ -2,7 +2,7 @@
   <v-card flat class="border rounded-lg">
     <v-card-title class="d-flex align-center ga-2 bg-primary-lighten-5">
       <v-icon color="primary" icon="mdi-tune-variant" />
-      订阅助手设置
+      115动漫离线助手设置
     </v-card-title>
     <v-tabs v-model="panel" color="primary" grow>
       <v-tab value="drive" prepend-icon="mdi-cloud-outline">115 网盘</v-tab>

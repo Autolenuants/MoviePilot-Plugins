@@ -381,12 +381,12 @@
         }
     },
     "CloudSubscribe": {
-    "name": "网盘订阅助手",
+    "name": "115动漫离线助手",
     "description": "按动漫发布组偏好补全订阅，将磁力离线到 115 指定目录。",
     "labels": "订阅,动漫,磁力,115",
     "version": "2.0.2",
     "icon": "https://raw.githubusercontent.com/odomu/MoviePilot-Plugins/main/icons/cloud.png",
-    "author": "odomu",
+    "author": "Autolenuants",
     "level": 1,
     "release": true,
     "system_version": ">=2.14.6",
