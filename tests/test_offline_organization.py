@@ -10,7 +10,7 @@ class OfflineOrganizationTest(PluginCase):
         plugin = self.plugin
         plugin.queue.library = "/Library"
         plugin.queue.submit(magnet("C"), "Example", {"identity": [7, "电视剧", "123", 1], "episodes": [3],
-                                                  "media": {"title": "Example", "type": "电视剧", "season": 1}})
+                                                  "media": {"title": "示例动画", "type": "电视剧", "season": 1}})
         drive = self.drive
         drive.get_offline_task_list_snapshot.return_value = {"refresh_ok": True, "tasks": [
             {"id": "C" * 40, "file_id": "11", "parent_id": "9", "state": "completed"}]}
@@ -25,10 +25,23 @@ class OfflineOrganizationTest(PluginCase):
             plugin.refresh()
             plugin.refresh()
         self.assertEqual([call.args for call in drive.place_item.call_args_list], [
-            ("12", "11", "/Library/电视剧/Example/Season 1", "Example - S01E03.mkv"),
-            ("13", "11", "/Library/电视剧/Example/Season 1", "Example - S01E03.zh.srt")])
+            ("12", "11", "/Library", "示例动画 - S01E03.mkv"),
+            ("13", "11", "/Library", "示例动画 - S01E03.zh.srt")])
         self.assertEqual(plugin.history()["data"][0]["organization"], "已整理，已清理 2 个空目录")
         drive.clean_task_directories.assert_called_once()
+
+    def test_manual_movie_uses_recognized_chinese_title_in_selected_directory(self):
+        from app.schemas.types import MediaType
+        module = self.mod("core.organize")
+        meta = SimpleNamespace(name="Your Name", type=MediaType.MOVIE, year=None)
+        media = SimpleNamespace(title="Your Name", tw_title="你的名字", type=MediaType.MOVIE, year=2016)
+        manager = MagicMock()
+        manager.recommend_name.return_value = "movies/Your Name/Your Name.mkv"
+        with patch("app.core.metainfo.MetaInfo", return_value=meta), patch.object(
+            module, "recognize_media", return_value=media
+        ), patch.dict(sys.modules, {"app.modules.filemanager": SimpleNamespace(FileManagerModule=manager)}):
+            actions = module.build_plan([("12", "11", "Your.Name.mkv")], "/动漫", {})
+        self.assertEqual(actions, [("12", "11", "/动漫", "你的名字 (2016).mkv")])
 
     def test_name_collision_does_not_move(self):
         service = self.mod("drive.p115.files").P115FileService(self.drive)

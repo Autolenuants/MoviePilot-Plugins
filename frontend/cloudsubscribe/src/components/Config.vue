@@ -29,7 +29,7 @@
         <v-text-field
           v-model="config.p115_media_path"
           label="115 媒体库目录"
-          hint="自动整理与历史记录的手动整理共用此目录"
+          hint="视频和同名字幕直接存入此目录，文件名优先使用中文片名"
           persistent-hint />
         <v-list v-if="dirs">
           <v-list-item title="上一级" @click="browse(parent)" />

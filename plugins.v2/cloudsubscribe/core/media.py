@@ -8,6 +8,7 @@ v2 以 ``tmdbid``、``doubanid`` 等独立字段传递媒体身份，v3 则统�
 from __future__ import annotations
 
 import inspect
+import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 TMDB_SOURCE = "themoviedb"
@@ -41,6 +42,20 @@ def _read(value: Any, field: str) -> Any:
     if isinstance(value, dict):
         return value.get(field)
     return getattr(value, field, None)
+
+
+def localized_title(media: Any, preferred: str = "") -> str:
+    """优先采用指定的中文片名，再查找媒体主标题和本地化别名。"""
+    values = [preferred, *(_read(media, key) for key in ("title", "hk_title", "tw_title", "sg_title", "names"))]
+    while values:
+        value = values.pop(0)
+        if isinstance(value, dict):
+            values.extend(value.values())
+        elif isinstance(value, (tuple, list, set)):
+            values.extend(value)
+        elif isinstance(value, str) and re.search(r"[\u3400-\u9fff]", value):
+            return value.strip()
+    return ""
 
 
 def is_subscribe_best_version(subscribe: Any) -> bool:

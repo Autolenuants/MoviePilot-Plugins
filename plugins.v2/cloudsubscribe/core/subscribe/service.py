@@ -32,6 +32,7 @@ from ..media import (
     apply_media_identity,
     call_with_supported_kwargs,
     legacy_media_ids,
+    localized_title,
     media_identity as platform_media_identity,
     recognize_media,
     tmdb_id_of,
@@ -283,7 +284,7 @@ class AutoSubscribeService:
     def _subscribed_item(self, outcome: SubscribeOutcome) -> dict[str, Any]:
         candidate = outcome.candidate
         identity = outcome.identity
-        title = self._localized_title(outcome.mediainfo) or candidate.title
+        title = localized_title(outcome.mediainfo) or candidate.title
         year = str(
             getattr(outcome.mediainfo, "year", None) or candidate.year or ""
         ).strip()
@@ -803,7 +804,7 @@ class AutoSubscribeService:
                 mediainfo=item.mediainfo,
             )
 
-        subscribe_title = self._localized_title(item.mediainfo)
+        subscribe_title = localized_title(item.mediainfo)
         if not subscribe_title:
             return SubscribeOutcome(
                 SubscribeStatus.UNRECOGNIZED,
@@ -867,29 +868,6 @@ class AutoSubscribeService:
             identity=identity,
             mediainfo=item.mediainfo,
         )
-
-    @staticmethod
-    def _localized_title(mediainfo: Any) -> str:
-        """只允许中文标题落订阅；优先使用 MoviePilot/TMDB 本地化后的主标题。"""
-        values: list[Any] = [
-            getattr(mediainfo, "title", None),
-            getattr(mediainfo, "names", None),
-            getattr(mediainfo, "hk_title", None),
-            getattr(mediainfo, "tw_title", None),
-            getattr(mediainfo, "sg_title", None),
-        ]
-        while values:
-            value = values.pop(0)
-            if isinstance(value, dict):
-                values.extend(value.values())
-                continue
-            if isinstance(value, (list, tuple, set)):
-                values.extend(value)
-                continue
-            title = str(value or "").strip()
-            if title and re.search(r"[\u3400-\u9fff]", title):
-                return title
-        return ""
 
     @staticmethod
     def _identity_kwargs(group: list[_ResolvedMedia], season: Optional[int]) -> dict[str, Any]:
@@ -1018,7 +996,7 @@ class AutoSubscribeService:
             str(value or "").strip().casefold()
             for value in (
                 item.candidate.title,
-                self._localized_title(media),
+                localized_title(media),
                 getattr(media, "title", None),
             )
             if str(value or "").strip()

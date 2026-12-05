@@ -7,7 +7,7 @@ from app.log import logger
 from app.schemas.types import MediaType
 
 from .platform_rules import PlatformRuleService
-from .media import is_subscribe_best_version, is_actionable_subscribe, media_identity, recognize_media, subscribe_media_key
+from .media import is_subscribe_best_version, is_actionable_subscribe, localized_title, media_identity, recognize_media, subscribe_media_key
 from .search import SearchQuery
 from ..search.btih import magnet_hash
 from ..search.matching import extract_season, is_anime_media, positive_ints
@@ -97,7 +97,8 @@ class SubscriptionSync:
             if not covered:
                 continue
             target = {"identity": identity, "episodes": sorted(covered),
-                      "media": {"title": media.title, "type": media.type.value, "year": getattr(media, "year", None),
+                      "media": {"title": localized_title(media, sub.name) or sub.name or media.title,
+                                "type": media.type.value, "year": getattr(sub, "year", None) or getattr(media, "year", None),
                                 "tmdb_id": getattr(media, "tmdb_id", None), "season": season}}
             result = queue.submit(row["url"], row["title"], target)
             if result["success"]:
