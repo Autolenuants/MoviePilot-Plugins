@@ -1,25 +1,34 @@
 <template>
   <v-card flat>
-    <v-card-title>115 离线任务与历史</v-card-title>
+    <div class="pa-4"><StatsGrid :stats="stats" /></div>
     <v-card-actions>
       <v-btn variant="outlined" :disabled="busy" @click="load(true)">刷新状态</v-btn>
       <v-btn color="primary" :disabled="busy" @click="sync">检查订阅</v-btn>
     </v-card-actions>
     <v-alert v-if="message" :type="error ? 'error' : 'info'">{{ message }}</v-alert>
     <v-progress-linear v-if="busy" indeterminate />
-    <v-list v-if="rows.length">
+    <v-list lines="two" class="mx-3 mb-3 border rounded-lg" v-if="rows.length">
       <v-list-item
         v-for="row in rows"
         :key="row.record_id"
         :title="row.title"
         :subtitle="
-          [row.time, row.path, row.episodes?.length ? '集数 ' + row.episodes.join(', ') : '']
+          [row.time, row.path, row.organization, row.episodes?.length ? '集数 ' + row.episodes.join(', ') : '']
             .filter(Boolean)
             .join(' · ')
         ">
+        <template #prepend>
+          <v-avatar color="primary" variant="tonal" size="36"><v-icon icon="mdi-file-video-outline" /></v-avatar>
+        </template>
         <template #append>
-          <v-chip size="small">{{ states[row.status] || row.status || "旧版记录" }}</v-chip>
-          <v-btn v-if="row.retryable" :disabled="busy" @click="retry(row)">重试</v-btn>
+          <v-chip
+            :color="row.status === 'completed' ? 'success' : row.status === 'failed' ? 'error' : 'primary'"
+            size="small">
+            {{ states[row.status] || row.status || "旧版记录" }}
+          </v-chip>
+          <v-btn v-if="row.retryable || row.retry_organize" :disabled="busy" @click="retry(row)">
+            {{ row.retry_organize ? "重试整理" : "重试" }}
+          </v-btn>
         </template>
       </v-list-item>
     </v-list>
@@ -27,12 +36,36 @@
   </v-card>
 </template>
 <script setup>
-import { onMounted, onUnmounted, ref } from "vue"
+import { computed, onMounted, onUnmounted, ref } from "vue"
 import { usePlugin } from "../api/usePlugin"
+
+import StatsGrid from "./dashboard/StatsGrid.vue"
 
 const props = defineProps({ api: [Object, Function], pluginId: String })
 const { api, busy, message, error, run } = usePlugin(props)
 const rows = ref([])
+const stats = computed(() => [
+  { title: "全部记录", value: rows.value.length, icon: "mdi-history", color: "primary" },
+  {
+    title: "进行中",
+    value: rows.value.filter((r) => ["queued", "running", "retrying", "submitting", "processing"].includes(r.status))
+      .length,
+    icon: "mdi-progress-download",
+    color: "info",
+  },
+  {
+    title: "已完成",
+    value: rows.value.filter((r) => r.status === "completed").length,
+    icon: "mdi-check-circle-outline",
+    color: "success",
+  },
+  {
+    title: "失败",
+    value: rows.value.filter((r) => r.status === "failed").length,
+    icon: "mdi-alert-circle-outline",
+    color: "error",
+  },
+])
 const states = {
   submitting: "等待确认",
   queued: "等待下载",

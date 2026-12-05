@@ -3,16 +3,18 @@
 from datetime import datetime
 from threading import RLock
 
+from .organize import build_plan, task_files
 from ..search.btih import magnet_hash
 
 
 class OfflineQueue:
     """每个账号和 BTIH 对应一条历史，受理前保存意图以支持重启恢复。"""
 
-    def __init__(self, history, drive, account, path, advance):
+    def __init__(self, history, drive, account, path, advance, library=""):
         self.history = history
         self.drive = drive
         self.account = account
+        self.library = library
         self.path = path
         self.advance = advance
         self.lock = RLock()
@@ -49,6 +51,8 @@ class OfflineQueue:
                        "resource_type": "magnet", "drive": "115", "title": title or digest,
                        "time": datetime.now().isoformat(timespec="seconds"), "save_path": self.path,
                        "targets": [target] if target else [], "source": "subscribe" if target else "manual"}
+                if self.library:
+                    row["organize"] = {"root": self.library, "state": "waiting"}
             row["status"] = "submitting"
             self.history.put_record(row)
             if retry:
@@ -77,27 +81,50 @@ class OfflineQueue:
                 target["applied"] = True
                 self.history.put_record(row)
 
+    def organize(self, row):
+        job = row["organize"]
+        try:
+            if "actions" not in job:
+                files = task_files(self.drive, job["task"], row["save_path"])
+                media = next((t["media"] for t in row["targets"] if t.get("media")), {})
+                job["actions"] = build_plan(files, job["root"], media)
+                self.history.put_record(row)
+            for action in job["actions"]:
+                self.drive.place_item(*action)
+            job.update(state="done", message="已整理")
+        except Exception as exc:
+            job.update(state="error", message=str(exc))
+        self.history.put_record(row)
+        return {"success": job["state"] == "done", "message": job["message"]}
+
     def refresh(self):
         with self.lock:
             rows = [row for row in self.history.list_all() if self.owns(row)]
             pending = [row for row in rows if row["status"] not in ("completed", "failed")]
             for row in rows:
                 if row["status"] == "completed":
+                    if row.get("organize", {}).get("state") == "ready":
+                        self.organize(row)
                     self._advance(row)
             if not pending:
                 return
             snapshot = self.drive.get_offline_task_list_snapshot(force=True)
             if not snapshot["refresh_ok"]:
                 return
-            states = {task["id"]: task["state"] for task in snapshot["tasks"]}
+            states = {task["id"]: task for task in snapshot["tasks"]}
             for row in pending:
-                state = states.get(magnet_hash(row["url"]))
-                if state is None:
+                task = states.get(magnet_hash(row["url"]))
+                if task is None:
                     continue
+                state = task["state"]
+                if state == "completed" and row.get("organize"):
+                    row["organize"].update(state="ready", task=task)
                 if row["status"] != state:
                     row["status"] = state
                     self.history.put_record(row)
                 if state == "completed":
+                    if row.get("organize"):
+                        self.organize(row)
                     self._advance(row)
 
     def covered(self, identity):

@@ -9,6 +9,7 @@ from ..search.subs_filter import (
 DEFAULT_AUTO_SUBSCRIBE_USERNAME = "网盘订阅助手"
 SOURCES = ("mikan", "animegarden", "anibt")
 DEFAULTS = {
+    "organize_after_transfer": False, "p115_media_path": "",
     "enabled": False, "cookies": "", "p115_transfer_path": "/", "cron": "30 2,10,18 * * *",
     "show_sidebar_nav": True, "agent_enabled": True, "search_source_order": list(SOURCES),
     "search_proxy": "", "subscribe_filter_mode": "exclude", "include_subscribes": [],
@@ -54,3 +55,7 @@ def validate_config(config):
     path = config.get("p115_transfer_path") or "/"
     if not isinstance(path, str) or not path.startswith("/") or "://" in path or ".." in path.split("/"):
         raise ValueError("请输入以 / 开头的 115 目录")
+    if config.get("organize_after_transfer"):
+        library = config.get("p115_media_path")
+        if not isinstance(library, str) or not library.startswith("/") or library.startswith("//") or ".." in library.split("/") or not library.strip("/ ") or library.rstrip("/") == path.rstrip("/"):
+            raise ValueError("请设置独立的 115 媒体库目录")

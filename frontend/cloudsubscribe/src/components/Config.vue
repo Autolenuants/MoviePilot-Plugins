@@ -1,58 +1,83 @@
 <template>
-  <v-card flat>
-    <v-card-title>115 磁力订阅设置</v-card-title>
+  <v-card flat class="border rounded-lg">
+    <v-card-title class="d-flex align-center ga-2 bg-primary-lighten-5">
+      <v-icon color="primary" icon="mdi-tune-variant" />
+      订阅助手设置
+    </v-card-title>
+    <v-tabs v-model="panel" color="primary" grow>
+      <v-tab value="drive" prepend-icon="mdi-cloud-outline">115 网盘</v-tab>
+      <v-tab value="subscriptions" prepend-icon="mdi-calendar-sync">订阅</v-tab>
+      <v-tab value="filters" prepend-icon="mdi-filter-outline">过滤规则</v-tab>
+    </v-tabs>
     <v-card-text v-if="loaded">
-      <v-switch v-model="config.enabled" label="启用插件" color="primary" />
-      <v-text-field v-model="config.cookies" label="115 Cookie" type="password" autocomplete="off" />
-      <v-btn variant="outlined" :disabled="busy" @click="startQr">扫码登录</v-btn>
-      <div v-if="qr" class="my-3">
-        <img :src="qr.qrcode" alt="使用 115 客户端扫描登录" width="180" />
-        <v-btn :disabled="busy" @click="checkQr">检查扫码状态</v-btn>
-      </div>
-      <v-text-field
-        class="mt-4"
-        v-model="config.p115_transfer_path"
-        label="115 离线保存目录"
-        hint="提交任务时自动创建缺少的目录"
-        persistent-hint />
-      <v-btn :disabled="busy" @click="browse(config.p115_transfer_path)">浏览已保存账号的目录</v-btn>
-      <v-list v-if="dirs">
-        <v-list-item title="上一级" @click="browse(parent)" />
-        <v-list-item v-for="dir in dirs" :key="dir.path" :title="dir.name" @click="browse(dir.path)" />
-      </v-list>
-      <v-text-field class="mt-4" v-model="config.cron" label="订阅检索 Cron" />
-      <v-select
-        v-model="config.subscribe_filter_mode"
-        label="订阅范围"
-        :items="[
-          { title: '排除指定订阅', value: 'exclude' },
-          { title: '仅指定订阅', value: 'include' },
-        ]" />
-      <v-combobox v-model="config[idField]" label="订阅 ID" multiple chips closable-chips />
-      <v-switch v-model="config.auto_subscribe_enabled" label="启用榜单自动订阅" />
-      <template v-if="config.auto_subscribe_enabled">
-        <v-text-field v-model="config.auto_subscribe_cron" label="榜单订阅 Cron" />
-        <v-checkbox
-          v-for="name in rankings"
-          :key="name"
-          v-model="config['auto_subscribe_' + name + '_enabled']"
-          :label="name"
-          density="compact"
-          hide-details />
-      </template>
-      <v-select class="mt-4" v-model="config.search_source_order" label="搜索渠道" :items="sources" multiple chips />
-      <v-select v-model="source" label="编辑渠道过滤规则" :items="sources" />
-      <v-combobox
-        v-model="config[source + '_fansub_order']"
-        label="优先发布组（按选择顺序，可输入正则）"
-        :items="groups"
-        item-title="title"
-        item-value="value"
-        :return-object="false"
-        multiple
-        chips
-        closable-chips />
-      <v-text-field v-for="[key, label] in filters" :key="source + key" v-model="config[source + key]" :label="label" />
+      <section v-show="panel === 'drive'">
+        <v-switch v-model="config.enabled" label="启用插件" color="primary" />
+        <v-text-field v-model="config.cookies" label="115 Cookie" type="password" autocomplete="off" />
+        <v-btn variant="outlined" :disabled="busy" @click="startQr">扫码登录</v-btn>
+        <div v-if="qr" class="my-3">
+          <img :src="qr.qrcode" alt="使用 115 客户端扫描登录" width="180" />
+          <v-btn :disabled="busy" @click="checkQr">检查扫码状态</v-btn>
+        </div>
+        <v-text-field
+          class="mt-4"
+          v-model="config.p115_transfer_path"
+          label="115 离线保存目录"
+          hint="提交任务时自动创建缺少的目录"
+          persistent-hint />
+        <v-btn :disabled="busy" @click="browse(config.p115_transfer_path)">浏览已保存账号的目录</v-btn>
+        <v-switch v-model="config.organize_after_transfer" label="离线完成后整理到媒体库" color="primary" />
+        <v-text-field
+          v-if="config.organize_after_transfer"
+          v-model="config.p115_media_path"
+          label="115 媒体库目录"
+          hint="按电影、电视剧及 MoviePilot 命名模板整理新任务"
+          persistent-hint />
+        <v-list v-if="dirs">
+          <v-list-item title="上一级" @click="browse(parent)" />
+          <v-list-item v-for="dir in dirs" :key="dir.path" :title="dir.name" @click="browse(dir.path)" />
+        </v-list>
+      </section>
+      <section v-show="panel === 'subscriptions'">
+        <v-text-field class="mt-4" v-model="config.cron" label="订阅检索 Cron" />
+        <v-select
+          v-model="config.subscribe_filter_mode"
+          label="订阅范围"
+          :items="[
+            { title: '排除指定订阅', value: 'exclude' },
+            { title: '仅指定订阅', value: 'include' },
+          ]" />
+        <v-combobox v-model="config[idField]" label="订阅 ID" multiple chips closable-chips />
+        <v-switch v-model="config.auto_subscribe_enabled" label="启用榜单自动订阅" />
+        <template v-if="config.auto_subscribe_enabled">
+          <v-text-field v-model="config.auto_subscribe_cron" label="榜单订阅 Cron" />
+          <v-checkbox
+            v-for="name in rankings"
+            :key="name"
+            v-model="config['auto_subscribe_' + name + '_enabled']"
+            :label="name"
+            density="compact"
+            hide-details />
+        </template>
+      </section>
+      <section v-show="panel === 'filters'">
+        <v-select class="mt-4" v-model="config.search_source_order" label="搜索渠道" :items="sources" multiple chips />
+        <v-select v-model="source" label="编辑渠道过滤规则" :items="sources" />
+        <v-combobox
+          v-model="config[source + '_fansub_order']"
+          label="优先发布组（按选择顺序，可输入正则）"
+          :items="groups"
+          item-title="title"
+          item-value="value"
+          :return-object="false"
+          multiple
+          chips
+          closable-chips />
+        <v-text-field
+          v-for="[key, label] in filters"
+          :key="source + key"
+          v-model="config[source + key]"
+          :label="label" />
+      </section>
     </v-card-text>
     <v-alert v-if="message" :type="error ? 'error' : 'info'">{{ message }}</v-alert>
     <v-card-actions>
@@ -71,6 +96,7 @@ import { usePlugin } from "../api/usePlugin"
 const props = defineProps({ api: [Object, Function], pluginId: String })
 defineEmits(["close"])
 const { api, busy, message, error, run } = usePlugin(props)
+const panel = ref("drive")
 const config = ref({})
 const groups = ref([])
 const source = ref("mikan")

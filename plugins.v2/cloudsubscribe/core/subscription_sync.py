@@ -96,7 +96,9 @@ class SubscriptionSync:
             covered = wanted & ({1} if movie else episodes)
             if not covered:
                 continue
-            target = {"identity": identity, "episodes": sorted(covered)}
+            target = {"identity": identity, "episodes": sorted(covered),
+                      "media": {"title": media.title, "type": media.type.value, "year": getattr(media, "year", None),
+                                "tmdb_id": getattr(media, "tmdb_id", None), "season": season}}
             result = queue.submit(row["url"], row["title"], target)
             if result["success"]:
                 wanted -= covered

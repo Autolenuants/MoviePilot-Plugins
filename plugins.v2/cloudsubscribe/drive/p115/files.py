@@ -8,7 +8,7 @@ from ..common import normalize_path
 from ...core import OwnerDelegator
 
 try:
-    from p115client.tool.edit import makedir
+    from p115client.tool.edit import batch_move, makedir, update_name
     from p115client.tool.iterdir import iterdir
 except ImportError:
     iterdir = makedir = None
@@ -228,3 +228,38 @@ class P115FileService(OwnerDelegator):
     def clear_path_cache(self):
         """清空路径缓存"""
         self.path_cache.clear()
+
+
+    def place_item(self, file_id: str, parent_id: str, target_path: str, name: str):
+        """按稳定文件 ID 移动并改名，重复调用可从移动完成处继续。"""
+        if not file_id.isdecimal() or int(file_id) <= 0 or name in ("", ".", "..") or "/" in name:
+            raise ValueError("文件标识或文件名无效")
+        destination = self.get_pid_by_path(target_path, mkdir=True)
+        if destination < 0:
+            raise RuntimeError("无法创建媒体库目录")
+
+        def listing(cid):
+            ok, entries = self.list_files_by_cid_checked(cid)
+            if not ok:
+                raise RuntimeError("无法读取 115 目录")
+            return {str(entry["id"]): entry["name"] for entry in entries}
+
+        items = listing(destination)
+        if any(key != file_id and value == name for key, value in items.items()):
+            raise ValueError("目标目录存在同名文件")
+        if file_id not in items:
+            source = listing(parent_id)
+            if file_id not in source:
+                raise ValueError("任务文件已不在原目录")
+            if source[file_id] in items.values():
+                raise ValueError("目标目录存在同名文件")
+            self._rate_limited_call(batch_move, self.client, [file_id], pid=destination,
+                                    batch_size=1, app="web", **self._ios_request_kwargs(app=False))
+            items = listing(destination)
+        if file_id not in items:
+            raise RuntimeError("115 尚未确认文件移动")
+        if items[file_id] != name:
+            self._rate_limited_call(update_name, self.client, [(file_id, name)], batch_size=1,
+                                    app="web", **self._ios_request_kwargs(app=False))
+            if listing(destination).get(file_id) != name:
+                raise RuntimeError("115 尚未确认文件改名")

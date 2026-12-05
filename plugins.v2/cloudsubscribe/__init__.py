@@ -63,7 +63,8 @@ class CloudSubscribe(_PluginBase):
         match = re.search(r"(?:^|;\s*)UID=(\d+)", cookie, re.I)
         account = hashlib.sha256((match.group(1) if match else cookie).encode()).hexdigest()[:16] if cookie else ""
         self.queue = OfflineQueue(self.store.repositories.history, self.drive, account,
-                                  config.get("p115_transfer_path") or "/", self.sync.advance)
+                                  config.get("p115_transfer_path") or "/", self.sync.advance,
+                                  config.get("p115_media_path") if config.get("organize_after_transfer") else "")
         if self._enabled:
             scheduler = BackgroundScheduler(timezone=settings.TZ)
             scheduler.add_job(self.run_sync, self._cron(config["cron"], DEFAULTS["cron"]),
@@ -224,6 +225,8 @@ class CloudSubscribe(_PluginBase):
                      "status": r.get("status"), "time": r.get("time"), "path": r.get("save_path"),
                      "source": r.get("source"), "episodes": sorted({ep for t in r.get("targets") or []
                                                                    for ep in t["episodes"]}),
+                     "organization": (r.get("organize") or {}).get("message"),
+                     "retry_organize": self.queue.owns(r) and (r.get("organize") or {}).get("state") == "error",
                      "retryable": self.queue.owns(r) and r["status"] in ("failed", "submitting")}
                     for r in rows]
             return {"success": True, "data": sorted(data, key=lambda r: str(r["time"] or ""), reverse=True)}
@@ -239,6 +242,16 @@ class CloudSubscribe(_PluginBase):
             row = self.store.repositories.history.get_record(str(payload.get("record_id") or ""))
             if not self._enabled or not row or not self.queue.owns(row):
                 return {"success": False, "message": "此记录不可重试"}
+            if row.get("organize", {}).get("state") == "error":
+                with self.queue.lock:
+                    job = row["organize"]
+                    if "actions" not in job:
+                        snapshot = self.drive.get_offline_task_list_snapshot(force=True)
+                        for task in snapshot["tasks"] if snapshot["refresh_ok"] else []:
+                            if task["id"] == job["task"]["id"] and task["state"] == "completed":
+                                job["task"] = task
+                                break
+                    return self.queue.organize(row)
             return self.queue.submit(row["url"], retry=True)
 
     def directories(self, path: str = "/"):

@@ -1,6 +1,9 @@
 <template>
-  <v-card flat>
-    <v-card-title>动漫磁力搜索</v-card-title>
+  <v-card flat class="border rounded-lg">
+    <v-card-title class="d-flex align-center ga-2 bg-primary-lighten-5">
+      <v-icon icon="mdi-cloud-search-outline" color="primary" />
+      动漫磁力搜索
+    </v-card-title>
     <v-card-text>
       <v-form @submit.prevent="search">
         <v-text-field v-model="keyword" label="作品名" />
@@ -12,9 +15,14 @@
         </v-row>
         <v-btn color="primary" type="submit" :disabled="busy || !keyword.trim()">搜索</v-btn>
       </v-form>
-      <v-list v-if="rows.length">
+      <v-list v-if="rows.length" class="my-3 border rounded-lg">
         <v-list-item v-for="row in rows" :key="row.url" :title="row.title" :subtitle="row.source">
-          <template #append><v-btn :disabled="busy" @click="submit(row)">离线到 115</v-btn></template>
+          <template #prepend>
+            <v-avatar color="primary" variant="tonal" size="32"><v-icon icon="mdi-magnet" /></v-avatar>
+          </template>
+          <template #append>
+            <v-btn color="primary" variant="tonal" :disabled="busy" @click="submit(row)">离线到 115</v-btn>
+          </template>
         </v-list-item>
       </v-list>
       <p v-if="searched && !rows.length">没有找到匹配的磁力资源。</p>
