@@ -7,7 +7,7 @@ from app.log import logger
 from app.schemas.types import MediaType
 
 from .platform_rules import PlatformRuleService
-from .media import is_subscribe_best_version, is_actionable_subscribe, localized_title, media_identity, recognize_media, subscribe_media_key
+from .media import is_subscribe_best_version, is_actionable_subscribe, media_identity, recognize_media, subscribe_media_key
 from .search import SearchQuery
 from ..search.btih import magnet_hash
 from ..search.matching import extract_season, is_anime_media, positive_ints
@@ -81,13 +81,14 @@ class SubscriptionSync:
                                      "anilist_id": getattr(sub, "anilistid", None)}):
             return
         movie = media.type == MediaType.MOVIE
-        season = int(sub.season or 1) if not movie else None
+        season = int(sub.season if sub.season is not None else 1) if not movie else None
         start = max(1, int(sub.start_episode or 1))
         wanted = {1} if movie else set(range(start, int(sub.total_episode or 0) + 1))
         identity = target_identity(sub)
         wanted -= positive_ints(sub.note or []) | queue.covered(identity)
         if not wanted:
             return
+        source, media_id = media_identity(sub)
         query = SearchQuery(media, media.type, season, tuple(sorted(wanted)) if not movie else (), subscribe=sub)
         for row in self.search(query):
             episodes = positive_ints(row.get("episodes") or [])
@@ -97,9 +98,12 @@ class SubscriptionSync:
             if not covered:
                 continue
             target = {"identity": identity, "episodes": sorted(covered),
-                      "media": {"title": localized_title(media, sub.name) or sub.name or media.title,
+                      "media": {"title": sub.name or media.title,
                                 "type": media.type.value, "year": getattr(sub, "year", None) or getattr(media, "year", None),
-                                "tmdb_id": getattr(media, "tmdb_id", None), "season": season}}
+                                "tmdb_id": getattr(media, "tmdb_id", None), "season": season,
+                                "media_source": source, "media_id": media_id,
+                                "custom_words": getattr(sub, "custom_words", None),
+                                "media_category": getattr(sub, "media_category", None)}}
             result = queue.submit(row["url"], row["title"], target)
             if result["success"]:
                 wanted -= covered

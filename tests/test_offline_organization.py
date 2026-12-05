@@ -1,3 +1,4 @@
+from importlib import import_module
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -10,7 +11,7 @@ class OfflineOrganizationTest(PluginCase):
         plugin = self.plugin
         plugin.queue.library = "/Library"
         plugin.queue.submit(magnet("C"), "Example", {"identity": [7, "电视剧", "123", 1], "episodes": [3],
-                                                  "media": {"title": "示例动画", "type": "电视剧", "season": 1}})
+                                                  "media": {"title": "示例动画", "type": "电视剧", "season": 1, "year": "2024"}})
         drive = self.drive
         drive.get_offline_task_list_snapshot.return_value = {"refresh_ok": True, "tasks": [
             {"id": "C" * 40, "file_id": "11", "parent_id": "9", "state": "completed"}]}
@@ -20,13 +21,13 @@ class OfflineOrganizationTest(PluginCase):
         }[cid])
         drive.clean_task_directories.return_value = 2
         manager = MagicMock()
-        manager.recommend_name.return_value = "Example/Season 1/Example - S01E03.mkv"
+        manager.recommend_name.return_value = None
         with patch.dict(sys.modules, {"app.modules.filemanager": SimpleNamespace(FileManagerModule=manager)}):
             plugin.refresh()
             plugin.refresh()
         self.assertEqual([call.args for call in drive.place_item.call_args_list], [
-            ("12", "11", "/Library", "示例动画 - S01E03.mkv"),
-            ("13", "11", "/Library", "示例动画 - S01E03.zh.srt")])
+            ("12", "11", "/Library/电视剧/示例动画 (2024)/Season 1", "示例动画 - S01E03.mkv"),
+            ("13", "11", "/Library/电视剧/示例动画 (2024)/Season 1", "示例动画 - S01E03.zh.srt")])
         self.assertEqual(plugin.history()["data"][0]["organization"], "已整理，已清理 2 个空目录")
         drive.clean_task_directories.assert_called_once()
 
@@ -36,12 +37,30 @@ class OfflineOrganizationTest(PluginCase):
         meta = SimpleNamespace(name="Your Name", type=MediaType.MOVIE, year=None)
         media = SimpleNamespace(title="Your Name", tw_title="你的名字", type=MediaType.MOVIE, year=2016)
         manager = MagicMock()
-        manager.recommend_name.return_value = "movies/Your Name/Your Name.mkv"
+        manager.recommend_name.return_value = None
         with patch("app.core.metainfo.MetaInfo", return_value=meta), patch.object(
             module, "recognize_media", return_value=media
         ), patch.dict(sys.modules, {"app.modules.filemanager": SimpleNamespace(FileManagerModule=manager)}):
             actions = module.build_plan([("12", "11", "Your.Name.mkv")], "/动漫", {})
-        self.assertEqual(actions, [("12", "11", "/动漫", "你的名字 (2016).mkv")])
+        self.assertEqual(actions, [("12", "11", "/动漫/电影/你的名字 (2016)", "你的名字 (2016).mkv")])
+
+    def test_platform_template_and_configured_root_take_precedence(self):
+        from app.schemas.types import MediaType
+        manager = MagicMock()
+        manager.recommend_name.return_value = "作品 (2023)/第一季/第03集.1080p.mkv"
+        trans = MagicMock()
+        trans.return_value.get_dest_dir.return_value = "/动漫"
+        modules = {"app.modules.filemanager": SimpleNamespace(FileManagerModule=manager),
+                   "app.modules.filemanager.transhandler": SimpleNamespace(TransHandler=trans)}
+        with patch.dict(sys.modules, modules):
+            naming = import_module("test_cloudsubscribe_v2.core.naming")
+            media = SimpleNamespace(type=MediaType.TV, title="English", year="2020")
+            sub = SimpleNamespace(name="作品", year="2023")
+            with patch.object(naming, "DirectoryHelper", MagicMock()):
+                path = naming.SyncNamingService()._platform_rename_path("/动漫", sub, media, "Example.mkv", 1, 3)
+        self.assertEqual(str(path), "/动漫/作品 (2023)/第一季/第03集.1080p.mkv")
+        effective = manager.recommend_name.call_args.args[1]
+        self.assertEqual((effective.title, effective.year), ("作品", "2023"))
 
     def test_name_collision_does_not_move(self):
         service = self.mod("drive.p115.files").P115FileService(self.drive)

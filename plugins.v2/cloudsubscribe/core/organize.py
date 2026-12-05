@@ -1,8 +1,9 @@
 """按 115 离线任务文件 ID 收集媒体，生成可重试的同盘整理清单。"""
 
 from pathlib import PurePosixPath
+from types import SimpleNamespace
 
-from .media import localized_title, recognize_media
+from .media import localized_title, normalize_season, recognize_media
 from ..utils.file_parser import MediaFileParser as Parser
 
 
@@ -37,9 +38,11 @@ def build_plan(files, root, media):
     from app.chain.media import MediaChain
     from app.core.context import MediaInfo
     from app.core.metainfo import MetaInfo
-    from app.modules.filemanager import FileManagerModule
+    from .naming import SyncNamingService
     from app.schemas.types import MediaType
 
+    naming = SyncNamingService()
+    subscribe = SimpleNamespace(**media, name=media.get("title")) if media else None
     actions = []
     for fid, parent, name in files:
         if not Parser.is_video(name):
@@ -48,9 +51,10 @@ def build_plan(files, root, media):
         kind = MediaType(media["type"]) if media else meta.type
         chinese_title = localized_title(media)
         recognized = None
-        if not chinese_title:
-            recognized = recognize_media(MediaChain(), meta=meta, mtype=kind, tmdb_id=media.get("tmdb_id"))
-            chinese_title = localized_title(recognized) or localized_title(None, getattr(meta, "cn_name", None))
+        if not chinese_title or media.get("tmdb_id") or media.get("media_id"):
+            recognized = recognize_media(MediaChain(), meta=meta, mtype=kind, tmdb_id=media.get("tmdb_id"),
+                                         media_source=media.get("media_source"), media_id=media.get("media_id"))
+            chinese_title = chinese_title or localized_title(recognized) or localized_title(None, getattr(meta, "cn_name", None))
             if not media and recognized:
                 kind = recognized.type
         title = chinese_title or media.get("title") or getattr(recognized, "title", None) or meta.name
@@ -58,35 +62,26 @@ def build_plan(files, root, media):
             continue
         if kind not in (MediaType.TV, MediaType.MOVIE):
             continue
-        season = media.get("season") or getattr(meta, "begin_season", None) or 1
-        meta.type = kind
-        meta.year = media.get("year") or getattr(recognized, "year", None) or meta.year
+        season = normalize_season(media.get("season") if media.get("season") is not None else getattr(meta, "begin_season", None))
+        episode = None
         if kind == MediaType.TV:
-            episode = Parser.extract_episode_number(name, season)
-            if not episode or (media and episode[0] != season):
+            parsed = Parser.extract_episode_number(name, season)
+            if not parsed or (media and parsed[0] != season):
                 continue
-            meta.begin_season = episode[0]
-            if hasattr(meta, "set_episode"):
-                meta.set_episode(episode[1])
-            else:
-                meta.begin_episode = episode[1]
-        info = MediaInfo(title=title, type=kind, year=meta.year, tmdb_id=media.get("tmdb_id"))
-        relative = FileManagerModule.recommend_name(meta, info)
-        path = PurePosixPath(str(relative or ""))
-        if path.is_absolute() or ".." in path.parts:
-            raise ValueError("平台重命名模板生成了无效的相对路径")
-        safe_title = str(title).replace("/", " ").replace("\\", " ").strip(". ")
-        if not safe_title:
-            continue
-        if not path.name or (chinese_title and safe_title not in path.name):
-            if kind == MediaType.TV:
-                path = PurePosixPath(f"{safe_title} - S{episode[0]:02d}E{episode[1]:02d}")
-            else:
-                path = PurePosixPath(f"{safe_title} ({meta.year})" if meta.year else safe_title)
+            season, episode = parsed
+        info = recognized or MediaInfo(title=title, type=kind, year=media.get("year") or meta.year,
+                                       tmdb_id=media.get("tmdb_id"))
+        if not subscribe and chinese_title:
+            effective_sub = SimpleNamespace(name=chinese_title)
+        else:
+            effective_sub = subscribe
+        path = naming._platform_rename_path(root, effective_sub, info, name, season if episode is not None else None, episode)
+        if not path:
+            raise ValueError("无法确定平台分类目录")
         extension = PurePosixPath(name).suffix
-        if path.suffix.lower() != extension.lower():
-            path = PurePosixPath(str(path) + extension)
-        destination = str(PurePosixPath(root))
+        if extension and not path.name.endswith(extension):
+            path = path.with_suffix(extension)
+        destination = str(path.parent)
         actions.append((fid, parent, destination, path.name))
         stem = PurePosixPath(name).stem
         for sid, sp, subtitle in files:
