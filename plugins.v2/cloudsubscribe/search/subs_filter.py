@@ -24,7 +24,6 @@ FANSUB_PRESETS = [
     {"title": "SweetSub", "value": "SweetSub"},
     {"title": "千夏字幕组", "value": "千夏"},
     {"title": "动漫国字幕组", "value": "动漫国|動漫國|DMG"},
-    {"title": "极影字幕社", "value": "极影|極影|KTXP"},
     {"title": "樱都字幕组", "value": "桜都|樱都|櫻都|Sakurato"},
     {"title": "诸神字幕组", "value": "诸神|諸神|Kamigami"},
     {"title": "北宇治字幕组", "value": "北宇治|Kitauji"},
@@ -38,7 +37,6 @@ FANSUB_PRESETS = [
     {"title": "豌豆字幕组", "value": "豌豆|Dymy"},
     {"title": "Airota", "value": "Airota"},
     {"title": "Lilith-Raws", "value": "Lilith-Raws"},
-    {"title": "DBD制作组", "value": "DBD制作组|DBD-Raws"},
     {"title": "NC-Raws", "value": r"\bNC-Raws\b"},
     {"title": "雪飘工作室", "value": "雪飘|FLsnow"},
     {"title": "幻樱字幕组", "value": "幻樱|HYSub"},
@@ -57,14 +55,37 @@ def normalize_group_pattern(pattern: str) -> str:
     return ANI_PATTERN if pattern == LEGACY_ANI else pattern
 
 
+_BLOCKED_GROUP = re.compile(
+    r"极影|極影|(?<![A-Za-z0-9])(?:KTXP|JY[ ._-]*Fan[ ._-]*Subs?|DBD[ ._-]*(?:Raws?|[制製]作[组組]))(?![A-Za-z0-9])",
+    re.I,
+)
+_EXTERNAL_SUBS = re.compile(r"外[挂掛]|外置|(?:无|無|未)[内內][嵌封置]|字幕[包檔档]|external(?:[ ._-]*subs?)?|sidecar(?:[ ._-]*subs?)?", re.I)
+_INCLUDED_SUBS = re.compile(r"[内內][嵌封置建]|硬字幕|软字幕|軟字幕|(?:hard|soft)[ ._-]*sub(?:bed|s)?|embedded|burn(?:ed|t)[ ._-]*in", re.I)
+
+
+def _has_included_subtitles(title: str, group: str) -> bool:
+    return bool(_INCLUDED_SUBS.search(title) and not (
+        _BLOCKED_GROUP.search(f"{group} {title}") or _EXTERNAL_SUBS.search(title)
+        or re.search(DEFAULT_NO_SUBS_RE, title, re.I)
+    ))
+
+
 #: 默认无字幕/生肉排除正则
 DEFAULT_NO_SUBS_RE = r"无字幕|無字幕|无字版|無字版|生肉|\b(?:unsubbed|no[ ._-]*subs?|subtitle[ ._-]*free)\b"
 
 #: 默认中文字幕匹配正则
-DEFAULT_CHINESE_RE = (
+_PREVIOUS_CHINESE_RE = (
     r"简[体體繁中]|簡[体體繁中]|繁[体體简簡中]|中[日英双雙文]|[简簡繁]日|"
     r"\b(?:CHS|CHT|BIG5|GB|SC|TC|ZH|CHI|ZHO)(?:\b|_)"
 )
+
+DEFAULT_CHINESE_RE = _PREVIOUS_CHINESE_RE + r"|中字|[简簡繁]字"
+
+
+def normalize_chinese_pattern(pattern: str) -> str:
+    """将已保存的旧默认中文字幕规则升级到当前默认值。"""
+    return DEFAULT_CHINESE_RE if pattern == _PREVIOUS_CHINESE_RE else pattern
+
 
 #: 默认动漫排除规则。
 #: 注意：这里不再包含 ``\d+-\d+`` 这类集数跨度规则——
@@ -293,6 +314,7 @@ def fansub_priority(
         no_subs_re: Optional[str] = None,
         chinese_re: Optional[str] = None,
         group: str = "",
+        strict: bool = True,
 ) -> Optional[int]:
     """计算资源的字幕组优先级分数。
 
@@ -301,9 +323,8 @@ def fansub_priority(
     title = str(title or "")
     cfg = config or {}
 
-    if anime_is_excluded(title, config=cfg, prefix=prefix, exclude_re=exclude_re):
+    if not _has_included_subtitles(title, group):
         return None
-
     exclude_pattern = (
         no_subs_re
         if no_subs_re is not None
@@ -327,6 +348,9 @@ def fansub_priority(
             chinese_pattern and not re.search(chinese_pattern, title, re.I)
     ):
         return None
+
+    if anime_is_excluded(title, config=cfg, prefix=prefix, exclude_re=exclude_re):
+        return None if strict else 10
 
     tags = " ".join([group, *_BRACKET_RE.findall(title)])
 
@@ -368,7 +392,7 @@ def fansub_priority(
     # 避免像 7³ACG、野生菌、LoliHouse 新组这类未收录的组被整条丢弃。
     if group or extract_fansub_from_title(title):
         return 40
-    return None
+    return None if strict else 10
 
 
 def filter_fansubs(
@@ -383,7 +407,7 @@ def filter_fansubs(
 ) -> List[Dict[str, Any]]:
     """按字幕组偏好与渠道排除规则过滤候选，并附加 ``fansub_priority`` 权重。
 
-    :param strict: True（自动下载）严格丢弃排除项与生肉；False（资源列表/测试）只排序不丢弃。
+    :param strict: 两种模式都要求自带中文字幕且排除指定组。列表模式允许显示其他低优先级资源。
     """
     accepted = []
     for resource in resources:
@@ -403,11 +427,10 @@ def filter_fansubs(
             no_subs_re=no_subs_re,
             chinese_re=chinese_re,
             group=str(resource.get("fansub") or ""),
+            strict=strict,
         )
         if priority is not None:
             accepted.append({**resource, "fansub_priority": priority})
-        elif not strict:
-            accepted.append({**resource, "fansub_priority": 10})
     return sort_candidates(accepted)
 
 

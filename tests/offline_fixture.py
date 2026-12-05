@@ -130,5 +130,5 @@ def magnet(letter):
 
 
 def release(letter, group, episode, url=None):
-    return {"title": f"[{group}] Example Show - {episode:02d} [1080p][CHS]",
+    return {"title": f"[{group}] Example Show - {episode:02d} [1080p][CHS 内封]",
             "url": magnet(letter) if url is None else url, "size": 123}

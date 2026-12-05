@@ -5,8 +5,8 @@ class MovieOfflineSync(PluginCase):
     def test_movie_skips_season_and_episodic_release(self):
         self.subscribe(movie=True)
         rows = [release("A", "LoliHouse", 3),
-                {"url": magnet("B"), "title": "[LoliHouse] Example Show S01 [CHS]"},
-                {"url": magnet("C"), "title": "[VCB-Studio] Example Show [1080p][CHS]"}]
+                {"url": magnet("B"), "title": "[LoliHouse] Example Show S01 [CHS 内封]"},
+                {"url": magnet("C"), "title": "[VCB-Studio] Example Show [1080p][CHS 内封]"}]
         self.candidates(rows)
         self.assertTrue(self.plugin.run_sync()["success"])
         self.drive.add_offline_download.assert_called_once_with(magnet("C"), "/Anime")
@@ -46,7 +46,7 @@ class MovieOfflineSync(PluginCase):
     def test_pack_only_applies_missing_episodes_to_verified_subscription(self):
         sub = self.subscribe()
         sub.note = [1]
-        self.candidates([{"url": magnet("A"), "title": "[VCB-Studio] Example Show [01-03][1080p][CHS]"}])
+        self.candidates([{"url": magnet("A"), "title": "[VCB-Studio] Example Show [01-03][1080p][CHS 内封]"}])
         self.plugin.run_sync()
         self.assertEqual(self.plugin.history()["data"][0]["episodes"], [2, 3])
         sub.season = 2

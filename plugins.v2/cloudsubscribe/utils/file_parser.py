@@ -28,6 +28,12 @@ class MediaFileParser:
         re.compile(r"第\s*(\d{1,4})\s*[集话話]"),
         re.compile(r"(?:更新[到至]|更[到至])\s*(?:第\s*)?(\d{1,4})\s*[集话話]?"),
     )
+    _ANIME_EPISODE = re.compile(
+        r"(?:[\[【]\s*(\d{1,3})(?:v\d+)?(?:\s*(?:END|FIN))?\s*[\]】]"
+        r"|(?:\s-\s|_-_)(\d{1,3})(?:v\d+)?(?=[ _]*(?:[\[【(]|$)))", re.I
+    )
+    _S_SEASON = re.compile(r"(?<![A-Za-z0-9])S(\d{1,2})(?![A-Za-z0-9])", re.I)
+    _ORDINAL_SEASON = re.compile(r"(?<![A-Za-z0-9])(\d{1,2})(?:st|nd|rd|th)[ _.-]+season", re.I)
     _TRAILING_EPISODE_PATTERN = re.compile(r"(?:^|[^0-9])(\d{1,4})\s*$")
     _NON_EPISODE_NUMBERS = frozenset({
         2160, 1080, 720, 576, 480, 360, 264, 265,
@@ -151,12 +157,22 @@ class MediaFileParser:
         match = cls._SXEX_PATTERN.search(text)
         if match:
             return int(match.group(1)), int(match.group(2))
-        season = max(1, int(fallback_season or 1))
+        season = int(fallback_season) if fallback_season is not None else 1
+        for pattern in (cls._CN_SEASON_PATTERN, cls._EN_SEASON_PATTERN, cls._ORDINAL_SEASON, cls._S_SEASON):
+            marker = pattern.search(text)
+            if marker:
+                season = int(marker.group(1))
+                break
         for pattern in cls._EPISODE_MARKER_PATTERNS:
             match = pattern.search(text)
             if match and int(match.group(1)) > 0:
                 return season, int(match.group(1))
-        match = cls._TRAILING_EPISODE_PATTERN.search(Path(text).stem)
+        stem = Path(text).stem
+        numbers = {int(left or right) for left, right in cls._ANIME_EPISODE.findall(stem)}
+        numbers.difference_update(cls._NON_EPISODE_NUMBERS | {0})
+        if numbers:
+            return (season, numbers.pop()) if len(numbers) == 1 else None
+        match = cls._TRAILING_EPISODE_PATTERN.search(stem)
         if not match:
             return None
         episode = int(match.group(1))

@@ -3,7 +3,7 @@
 import re
 
 from ..search.subs_filter import (
-    DEFAULT_ANIME_EXCLUDE_RE, DEFAULT_CHINESE_RE, DEFAULT_NO_SUBS_RE, normalize_group_pattern,
+    DEFAULT_ANIME_EXCLUDE_RE, DEFAULT_CHINESE_RE, DEFAULT_NO_SUBS_RE, normalize_chinese_pattern, normalize_group_pattern,
 )
 
 DEFAULT_AUTO_SUBSCRIBE_USERNAME = "115动漫离线助手"
@@ -33,6 +33,8 @@ def clean_config(raw):
     if not config["search_source_order"]:
         config["search_source_order"] = list(SOURCES)
     for source in SOURCES:
+        key = f"{source}_chinese_re"
+        config[key] = normalize_chinese_pattern(config[key])
         for modern, old in (("exclude_re", "filter_exclude"), ("no_subs_re", "fansub_exclude")):
             key = f"{source}_{modern}"
             if key not in (raw or {}) and (raw or {}).get(f"{source}_{old}"):

@@ -91,6 +91,13 @@ class TestMediaFileParser(unittest.TestCase):
         self.assertIsNone(MediaFileParser.extract_episode_number("Movie.2023.1080p.mkv"))
         self.assertIsNone(MediaFileParser.extract_episode_number("Show.2160p.mkv"))
 
+    def test_anime_pack_episode_tokens(self):
+        parse = MediaFileParser.extract_episode_number
+        self.assertEqual(parse("[JYFanSub][BanG_Dream!_3rd_Season][03v2][1080p].mp4"), (3, 3))
+        self.assertEqual(parse("[Sakurato.Sub&FS-Raw] BanG Dream! - 02 [BDRip][x265].mkv"), (1, 2))
+        self.assertIsNone(parse("[Group] Show [1080p][10bit][x265][A12BCDEF].mkv"))
+        self.assertIsNone(parse("[Group] Show [01-13][1080p].mkv"))
+
     def test_extract_episode_coverage(self):
         """卡片 remark 的集数覆盖范围用于解锁前预筛，避免为不含缺集的资源扣积分。"""
         self.assertEqual(

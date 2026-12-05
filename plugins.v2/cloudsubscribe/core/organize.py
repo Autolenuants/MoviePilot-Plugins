@@ -44,11 +44,14 @@ def build_plan(files, root, media):
     naming = SyncNamingService()
     subscribe = SimpleNamespace(**media, name=media.get("title")) if media else None
     actions = []
+    skipped = []
     for fid, parent, name in files:
         if not Parser.is_video(name):
             continue
         meta = MetaInfo(name)
         kind = MediaType(media["type"]) if media else meta.type
+        if not media and kind not in (MediaType.MOVIE, MediaType.TV) and Parser.extract_episode_number(name):
+            kind = MediaType.TV
         chinese_title = localized_title(media)
         recognized = None
         if not chinese_title or media.get("tmdb_id") or media.get("media_id"):
@@ -59,14 +62,22 @@ def build_plan(files, root, media):
                 kind = recognized.type
         title = chinese_title or media.get("title") or getattr(recognized, "title", None) or meta.name
         if not title:
+            skipped.append(f"无法识别片名：{name}")
             continue
         if kind not in (MediaType.TV, MediaType.MOVIE):
+            skipped.append(f"无法识别电影或剧集类型：{name}")
             continue
         season = normalize_season(media.get("season") if media.get("season") is not None else getattr(meta, "begin_season", None))
         episode = None
         if kind == MediaType.TV:
             parsed = Parser.extract_episode_number(name, season)
-            if not parsed or (media and parsed[0] != season):
+            if not parsed and isinstance(getattr(meta, "begin_episode", None), int) and meta.begin_episode > 0:
+                parsed = (normalize_season(getattr(meta, "begin_season", None), season), meta.begin_episode)
+            if not parsed:
+                skipped.append(f"无法识别集号：{name}")
+                continue
+            if media and parsed[0] != season:
+                skipped.append(f"文件第 {parsed[0]} 季与订阅第 {season} 季不符：{name}")
                 continue
             season, episode = parsed
         info = recognized or MediaInfo(title=title, type=kind, year=media.get("year") or meta.year,
@@ -88,7 +99,9 @@ def build_plan(files, root, media):
             if sp == parent and Parser.is_subtitle(subtitle) and subtitle.startswith(stem + "."):
                 actions.append((sid, sp, destination, path.stem + subtitle[len(stem):]))
     if not actions:
-        raise ValueError("未识别到可按平台模板整理的媒体文件")
+        if skipped:
+            raise ValueError(f"{len(skipped)} 个视频未能整理；" + "；".join(skipped[:3]))
+        raise ValueError("任务目录中没有受支持的视频文件：" + "、".join(f[2] for f in files[:3]))
     if len({(a[2], a[3]) for a in actions}) != len(actions) or len({a[0] for a in actions}) != len(actions):
         raise ValueError("多个文件对应相同目标或字幕归属不明确")
     return actions

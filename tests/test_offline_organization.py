@@ -17,7 +17,7 @@ class OfflineOrganizationTest(PluginCase):
             {"id": "C" * 40, "file_id": "11", "parent_id": "9", "state": "completed"}]}
         drive.list_files_by_cid_checked.side_effect = lambda cid: (True, {
             "9": [{"id": "11", "name": "Pack", "is_dir": True}, {"id": "99", "name": "Other.mkv"}],
-            "11": [{"id": "12", "name": "Example.S01E03.mkv"}, {"id": "13", "name": "Example.S01E03.zh.srt"}],
+            "11": [{"id": "12", "name": "[Sakurato.Sub&FS-Raw] Example [03v2][1080p].mkv"}, {"id": "13", "name": "[Sakurato.Sub&FS-Raw] Example [03v2][1080p].zh.srt"}],
         }[cid])
         drive.clean_task_directories.return_value = 2
         manager = MagicMock()

@@ -108,17 +108,20 @@ class AniBTClient:
         subtitle = str(item.get("subtitle") or "").upper()
         if subtitle == "NONE":
             return " 生肉"
+        if subtitle == "EXTERNAL":
+            return " 外挂"
+        mode = " 内封" if subtitle in {"EMBEDDED", "SOFTSUB", "HARDSUB", "BURNED_IN"} else ""
         languages = {
             str(lang).upper() for lang in (item.get("language") or []) if str(lang).strip()
         }
         has_chs = "CHS" in languages
         has_cht = "CHT" in languages
         if has_chs and has_cht:
-            return " 简繁"
+            return mode + " 简繁"
         if has_chs:
-            return " 简体"
+            return mode + " 简体"
         if has_cht:
-            return " 繁体"
+            return mode + " 繁体"
         return " 日语"
 
     @staticmethod
