@@ -3,6 +3,7 @@
 import hashlib
 import re
 from threading import RLock
+from typing import Optional
 
 from app.core.config import settings
 from app.core.context import MediaInfo
@@ -33,7 +34,7 @@ class CloudSubscribe(_PluginBase):
     plugin_name = "115动漫离线助手"
     plugin_desc = "按动漫发布组偏好补全订阅，将磁力离线到 115 指定目录。"
     plugin_icon = "https://raw.githubusercontent.com/odomu/MoviePilot-Plugins/main/icons/cloud.png"
-    plugin_version = "2.0.15"
+    plugin_version = "2.0.16"
     plugin_author = "Autolenuants"
     author_url = "https://github.com/Autolenuants"
     plugin_config_prefix = "cloudsubscribe_"
@@ -288,7 +289,12 @@ class CloudSubscribe(_PluginBase):
                      "can_redownload": self._enabled and self.queue.can_redownload(r),
                      "retryable": self.queue.owns(r) and r["status"] in ("failed", "submitting")}
                     for r in rows]
-            return {"success": True, "data": sorted(data, key=lambda r: str(r["time"] or ""), reverse=True)}
+            paths = {
+                profile: profile_settings(self._applied_config, profile)["p115_media_path"]
+                for profile in ("airing", "finished", "movie")
+            }
+            return {"success": True, "data": sorted(data, key=lambda r: str(r["time"] or ""), reverse=True),
+                    "organize_paths": paths}
 
     def refresh(self):
         with self._lock:
@@ -366,11 +372,21 @@ class CloudSubscribe(_PluginBase):
             except RuntimeError as exc:
                 return {"success": False, "message": str(exc)}
 
+    def _history_organize_root(self, row: dict, profile: Optional[str]) -> str:
+        if profile is None:
+            return (row.get("organize") or {}).get("root") or ""
+        if profile not in ("airing", "finished", "movie"):
+            raise ValueError("无效的整理目录类型")
+        root = profile_settings(self._applied_config, profile)["p115_media_path"]
+        if not root or root.rstrip("/") == row["save_path"].rstrip("/"):
+            raise ValueError("请为所选类型配置独立的 115 媒体库目录")
+        return root
+
     def redownload(self, payload: dict) -> dict:
         """
         重新提交当前账号已完成的订阅离线任务
 
-        :param payload (dict): 包含 record_id 的请求数据
+        :param payload (dict): 包含记录 ID 和可选整理目录类型的请求数据
 
         :return dict: 重新提交结果
         """
@@ -378,10 +394,24 @@ class CloudSubscribe(_PluginBase):
             if not self._enabled:
                 return {"success": False, "message": "请先启用插件"}
             self._refresh_shared_drive()
-            return self.queue.redownload(str(payload.get("record_id") or ""))
+            record_id = str(payload.get("record_id") or "")
+            row = self.queue.history.get_record(record_id)
+            if not row or not self.queue.can_redownload(row):
+                return {"success": False, "message": "请选择当前 115 账号已完成的订阅任务"}
+            try:
+                root = self._history_organize_root(row, payload.get("organize_profile"))
+            except ValueError as exc:
+                return {"success": False, "message": str(exc)}
+            return self.queue.redownload(record_id, organize_root=root)
 
     def research_history(self, payload: dict) -> dict:
-        """按历史订阅的作品和季集查找其他磁力，并在用户选中后提交"""
+        """
+        按历史订阅的作品和季集查找其他磁力，并在用户选中后提交
+
+        :param payload (dict): 包含记录 ID 及可选磁力、订阅目标序号和整理目录类型的请求数据
+
+        :return dict: 搜索候选或提交结果
+        """
         with self._lock:
             if not self._enabled:
                 return {"success": False, "message": "请先启用插件"}
@@ -391,6 +421,10 @@ class CloudSubscribe(_PluginBase):
                 return {"success": False, "message": "请选择当前 115 账号已完成的订阅任务"}
 
             selection = payload.get("url")
+            try:
+                root = self._history_organize_root(row, payload.get("organize_profile") if selection is not None else None)
+            except ValueError as exc:
+                return {"success": False, "message": str(exc)}
             original = magnet_hash(row["url"])
             results = []
             for index, target in enumerate(row["targets"]):
@@ -432,7 +466,7 @@ class CloudSubscribe(_PluginBase):
                         return self.queue.submit(
                             candidate["url"], candidate["title"], replacement,
                             channel=candidate.get("source") or "", profile=profile,
-                            destination=(row["save_path"], (row.get("organize") or {}).get("root", "")),
+                            destination=(row["save_path"], root),
                         )
                     results.append({**candidate, "target_index": index, "matched_episodes": sorted(covered) if not movie else []})
             if selection is not None:

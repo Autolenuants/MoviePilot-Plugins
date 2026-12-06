@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from threading import RLock
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from app.log import logger
 
@@ -44,6 +44,10 @@ class OfflineQueue:
             row = self.history.get_record(record_id)
             if row and not retry and row["save_path"].rstrip("/") != path.rstrip("/"):
                 return {"success": False, "message": "同一磁力已在其他目录登记，请检查离线历史"}
+            if row and destination:
+                existing_root = (row.get("organize") or {}).get("root") or ""
+                if existing_root.rstrip("/") != library.rstrip("/"):
+                    return {"success": False, "message": "同一磁力已有不同的整理目录，请从其历史记录重新下载"}
             if row and target and not any(t["identity"] == target["identity"] and t["episodes"] == target["episodes"]
                                           for t in row["targets"]):
                 row["targets"].append(target)
@@ -98,11 +102,12 @@ class OfflineQueue:
         """
         return self.owns(row) and row.get("status") == "completed" and bool(row.get("targets"))
 
-    def redownload(self, record_id: str) -> Dict[str, Any]:
+    def redownload(self, record_id: str, *, organize_root: Optional[str] = None) -> Dict[str, Any]:
         """
         使用历史磁力和目录重新提交已完成的订阅任务
 
         :param record_id (str): 离线历史记录 ID
+        :param organize_root (str): 新的整理根目录，未指定时沿用历史值
 
         :return Dict: 重新提交结果
         """
@@ -127,8 +132,11 @@ class OfflineQueue:
 
                 row.pop("completed_task", None)
                 row.pop("accepted", None)
-                if row.get("organize"):
-                    row["organize"] = {"root": row["organize"]["root"], "state": "waiting"}
+                root = organize_root if organize_root is not None else (row.get("organize") or {}).get("root")
+                if root:
+                    row["organize"] = {"root": root, "state": "waiting"}
+                else:
+                    row.pop("organize", None)
                 for target in row["targets"]:
                     target.pop("applied", None)
                 row.update(status="submitting", time=datetime.now().isoformat(timespec="seconds"))
