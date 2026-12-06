@@ -31,7 +31,7 @@ class CloudSubscribe(_PluginBase):
     plugin_name = "115动漫离线助手"
     plugin_desc = "按动漫发布组偏好补全订阅，将磁力离线到 115 指定目录。"
     plugin_icon = "https://raw.githubusercontent.com/odomu/MoviePilot-Plugins/main/icons/cloud.png"
-    plugin_version = "2.0.11"
+    plugin_version = "2.0.12"
     plugin_author = "Autolenuants"
     author_url = "https://github.com/Autolenuants"
     plugin_config_prefix = "cloudsubscribe_"
