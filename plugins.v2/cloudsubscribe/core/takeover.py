@@ -41,7 +41,9 @@ def intercept_subscription(data, config, sync, queue):
         "bangumi_id": getattr(sub, "bangumiid", None),
         "anilist_id": getattr(sub, "anilistid", None),
     }
-    if getattr(media.type, "value", None) != sub.type or not is_anime_media(media, hints):
+    if getattr(media.type, "value", None) != sub.type or not is_anime_media(
+        media, hints, allow_other_languages=True
+    ):
         return
     if media.type == MediaType.MOVIE:
         requested = {1}
