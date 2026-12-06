@@ -12,6 +12,7 @@ DEFAULT_AUTO_SUBSCRIBE_USERNAME = "115动漫离线助手"
 SOURCES = ("mikan", "animegarden", "anibt")
 DEFAULTS = {
     "organize_after_transfer": False, "p115_media_path": "",
+    "takeover_policy": "off", "takeover_only_ids": [], "takeover_fallback_ids": [],
     "enabled": False, "cookies": "", "p115_transfer_path": "/", "cron": "30 2,10,18 * * *",
     "show_sidebar_nav": True, "agent_enabled": True, "search_source_order": list(SOURCES),
     "search_proxy": "", "subscribe_filter_mode": "exclude", "include_subscribes": [],
@@ -115,6 +116,10 @@ def clean_config(raw):
 
 
 def validate_config(config):
+    if config["takeover_policy"] not in ("off", "only", "fallback"):
+        raise ValueError("无效的订阅接管策略")
+    if set(map(str, config["takeover_only_ids"])) & set(map(str, config["takeover_fallback_ids"])):
+        raise ValueError("同一订阅 ID 只能指定一种接管策略")
     _validate_profile(config)
     for key, profile in config["profiles"].items():
         try:

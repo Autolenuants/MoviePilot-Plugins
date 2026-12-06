@@ -101,10 +101,10 @@ class SubscriptionSync:
             return False
         return self.completion.check_and_finish_subscribe(sub, subscription_media(sub), target["episodes"]) is not None
 
-    def run(self, sub, queue):
+    def run(self, sub, queue, *, requested=None, media=None, require_full=False):
         if not self.included(sub):
             return
-        media = subscription_media(sub)
+        media = media or subscription_media(sub)
         if not is_anime_media(media, {"category": getattr(sub, "media_category", ""),
                                      "bangumi_id": getattr(sub, "bangumiid", None),
                                      "anilist_id": getattr(sub, "anilistid", None)}):
@@ -121,6 +121,9 @@ class SubscriptionSync:
         existing = positive_ints(sub.note or []) | queue.covered(identity)
         wanted = expected - existing
         open_ended = profile == "airing" and not total
+        if requested is not None:
+            wanted = (requested if open_ended else wanted & requested) - existing
+            open_ended = False
         if not wanted and not open_ended:
             return
         source, media_id = media_identity(sub)
@@ -131,6 +134,17 @@ class SubscriptionSync:
         results = self.search(query)
         if open_ended:
             wanted = {ep for row in results for ep in positive_ints(row.get("episodes", [])) if ep >= start} - existing
+        if require_full and not movie:
+            coverage = {}
+            for row in results:
+                group = row.get("fansub_identity") if profile == "airing" else "*"
+                if group and (not lock or row.get("fansub_identity") == lock):
+                    coverage.setdefault(group, set()).update(positive_ints(row.get("episodes") or []))
+            viable = {group for group, episodes in coverage.items() if wanted <= episodes}
+            if not viable:
+                return
+            if profile == "airing":
+                results = [row for row in results if row.get("fansub_identity") in viable]
         for row in results:
             episodes = positive_ints(row.get("episodes") or [])
             if movie and (episodes or extract_season(row["title"]) is not None):

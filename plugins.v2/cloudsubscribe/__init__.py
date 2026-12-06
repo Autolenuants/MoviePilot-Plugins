@@ -10,7 +10,7 @@ from app.core.event import Event, eventmanager
 from app.db.subscribe_oper import SubscribeOper
 from app.log import logger
 from app.plugins import _PluginBase
-from app.schemas.types import EventType, MediaType
+from app.schemas.types import ChainEventType, EventType, MediaType
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -21,6 +21,7 @@ from .core.search import SearchQuery
 from .core.storage import CloudSubscribeDataStore
 from .core.subscribe import AutoSubscribeService
 from .core.subscription_sync import SubscriptionSync
+from .core.takeover import intercept_subscription
 from .drive.p115 import P115ClientManager
 from .search.registry import create_search_registry
 from .search.subs_filter import FANSUB_PRESETS
@@ -196,6 +197,17 @@ class CloudSubscribe(_PluginBase):
         with self._lock:
             if sub_id and self._scheduler:
                 self._scheduler.add_job(self.run_sync, args=[int(sub_id)], id=f"sub-{sub_id}", replace_existing=True)
+
+    @eventmanager.register(ChainEventType.ResourceDownload)
+    def on_resource_download(self, event: Event):
+        """在 MP 提交订阅资源前按配置处理 115 接管。"""
+        data = getattr(event, "event_data", None)
+        origin = getattr(data, "origin", None)
+        if not self._enabled or not isinstance(origin, str) or not origin.startswith("Subscribe|"):
+            return
+        with self._lock:
+            if self._enabled:
+                intercept_subscription(data, self._applied_config, self.sync, self.queue)
 
     def search_resources(self, payload: dict):
         title = str(payload.get("keyword") or payload.get("title") or "").strip()

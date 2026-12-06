@@ -47,6 +47,24 @@
             { title: '仅指定订阅', value: 'include' },
           ]" />
         <v-combobox v-model="config[idField]" label="订阅 ID" multiple chips closable-chips />
+        <v-select
+          v-model="config.takeover_policy"
+          label="MP 订阅下载接管"
+          :items="takeoverPolicies"
+          hint="只影响订阅范围内的动漫；手动下载继续使用 MP 下载器。"
+          persistent-hint />
+        <details>
+          <summary>按订阅 ID 指定接管策略</summary>
+          <div class="regex-fields">
+            <v-combobox v-model="config.takeover_only_ids" label="仅用 115 的订阅 ID" multiple chips closable-chips />
+            <v-combobox
+              v-model="config.takeover_fallback_ids"
+              label="115 优先、MP 兜底的订阅 ID"
+              multiple
+              chips
+              closable-chips />
+          </div>
+        </details>
         <v-combobox
           v-model="config.finished_subscription_ids"
           label="指定为完结的订阅 ID"
@@ -124,6 +142,11 @@ const filters = [
   ["exclude_re", "排除规则"],
   ["no_subs_re", "无字幕规则"],
   ["chinese_re", "中文字幕规则"],
+]
+const takeoverPolicies = [
+  { title: "关闭接管", value: "off" },
+  { title: "仅用 115，缺源时等待", value: "only" },
+  { title: "115 优先，MP 兜底", value: "fallback" },
 ]
 const loaded = ref(false)
 const dirs = ref(null)

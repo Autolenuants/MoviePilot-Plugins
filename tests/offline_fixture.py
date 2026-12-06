@@ -59,7 +59,7 @@ class PluginCase(unittest.TestCase):
 
         mock_module("app.log", logger=logging.getLogger("cloudsubscribe.tests"))
         mock_module("app.schemas.types", MediaType=MediaType, SystemConfigKey=MagicMock(),
-                    EventType=types.SimpleNamespace(SubscribeAdded=1), NotificationType=MagicMock())
+                    ChainEventType=types.SimpleNamespace(ResourceDownload=2), EventType=types.SimpleNamespace(SubscribeAdded=1), NotificationType=MagicMock())
         mock_module("app.schemas", MediaInfo=self.media, TorrentInfo=types.SimpleNamespace)
         mock_module("app.core.context", MediaInfo=self.media)
         mock_module("app.core.metainfo", MetaInfo=MagicMock())

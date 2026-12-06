@@ -199,9 +199,9 @@ class OfflineQueue:
                         return group
         return ""
 
-    def covered(self, identity):
+    def covered(self, identity, *, confirmed=False):
         """忽略失效或失败的任务，只扣除同一订阅身份已经占用的集。"""
         return {episode for row in self.history.list_all()
-                if self.owns(row) and row["status"] != "failed"
+                if self.owns(row) and row["status"] != "failed" and (not confirmed or row["status"] != "submitting")
                 for target in row["targets"] if target["identity"] == identity
                 for episode in target["episodes"]}
