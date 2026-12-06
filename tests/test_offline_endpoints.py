@@ -116,3 +116,36 @@ class OfflineEndpoints(PluginCase):
         self.assertEqual(routes["/qrcode"]()["data"]["uid"], "1")
         self.assertEqual(routes["/qrcode/check"]({"uid": "1"})["data"]["status"], "waiting")
         self.assertFalse(routes["/config/save"]({"mikan_chinese_re": "["})["success"])
+
+    def test_reuse_strmhelper_cookie_tracks_rotation_and_keeps_local_config(self):
+        own_cookie = self.plugin.get_config()["cookies"]
+        own_account = self.plugin.queue.account
+        self.host_config.assert_not_called()
+        self.assertFalse(self.plugin.save_settings({"reuse_strmhelper_cookie": True})["success"])
+        self.assertEqual(self.plugin.queue.account, own_account)
+
+        shared = {"cookies": "UID=456_A1; CID=first"}
+        self.host_config.return_value = shared
+        self.assertTrue(self.plugin.save_settings({"reuse_strmhelper_cookie": True})["success"])
+        self.host_config.assert_called_with(plugin_id="P115StrmHelper")
+        self.assertEqual(self.plugin.drive.cookies, shared["cookies"])
+        self.assertEqual(self.plugin.settings_page()["data"]["cookies"], own_cookie)
+        self.assertEqual(self.plugin.store.load_config()["cookies"], own_cookie)
+        account = self.plugin.queue.account
+        self.assertNotEqual(account, own_account)
+
+        shared["cookies"] = "UID=456_A1; CID=rotated"
+        self.plugin.history()
+        self.assertEqual(self.plugin.drive.cookies, shared["cookies"])
+        self.assertEqual(self.plugin.queue.account, account)
+
+        shared["cookies"] = "UID=789_A1; CID=other"
+        self.plugin.history()
+        self.assertNotEqual(self.plugin.queue.account, account)
+        self.host_config.return_value = None
+        self.plugin.history()
+        self.assertEqual(self.plugin.queue.account, "")
+
+        self.assertTrue(self.plugin.save_settings({"reuse_strmhelper_cookie": False})["success"])
+        self.assertEqual(self.plugin.drive.cookies, own_cookie)
+        self.assertEqual(self.plugin.queue.account, own_account)

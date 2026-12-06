@@ -60,6 +60,12 @@ plugin.
 
 ### 1.4 Package Metadata and Release Behavior
 
+For each CloudSubscribe iteration, increment the patch version by one and
+synchronize the source version, manifest version, and newest history key.
+After validating the change, open and merge its pull request, then verify that
+the GitHub Release workflow published the matching tag and plugin ZIP asset.
+This is the default release procedure for CloudSubscribe iterations.
+
 - Every source plugin intended for distribution must have a matching entry in
   its versioned package manifest
 - Keep `name`, `description`, `labels`, `icon`, `author`, `level`, compatibility

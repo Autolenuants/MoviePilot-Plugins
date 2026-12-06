@@ -13,7 +13,8 @@ SOURCES = ("mikan", "animegarden", "anibt")
 DEFAULTS = {
     "organize_after_transfer": False, "p115_media_path": "",
     "takeover_policy": "off", "takeover_only_ids": [], "takeover_fallback_ids": [],
-    "enabled": False, "cookies": "", "p115_transfer_path": "/", "cron": "30 2,10,18 * * *",
+    "enabled": False, "cookies": "", "reuse_strmhelper_cookie": False,
+    "p115_transfer_path": "/", "cron": "30 2,10,18 * * *",
     "show_sidebar_nav": True, "agent_enabled": True, "search_source_order": list(SOURCES),
     "search_proxy": "", "subscribe_filter_mode": "exclude", "include_subscribes": [],
     "exclude_subscribes": [], "auto_subscribe_enabled": False, "auto_subscribe_cron": "0 8 * * *",
