@@ -12,6 +12,7 @@ from app.log import logger
 from .btih import magnet_hash
 from .matching import (
     build_search_titles,
+    extract_season,
     missing_episode_coverage,
     normalize_season,
     positive_ints,
@@ -24,6 +25,8 @@ from .subs_filter import (
     build_anime_candidate,
     filter_fansubs,
     release_episodes,
+    release_group,
+    is_pack_release,
     release_season_matches,
     sort_candidates,
 )
@@ -68,6 +71,8 @@ def build_candidates(
         return []
 
     cfg = dict(config or {})
+    profile = getattr(query, "profile", "airing")
+    cfg.update(cfg.get("profiles", {}).get(profile, {}))
     cfg[_TARGET_SEASON_KEY] = season_num
 
     candidates: List[Dict[str, Any]] = []
@@ -111,6 +116,14 @@ def build_candidates(
                 "provider_data": dict(row.get("provider_data") or {}),
             },
         )
+        if profile == "movie" and (episodes or extract_season(title) is not None):
+            continue
+        candidate["is_pack"] = is_pack_release(title, episodes)
+        candidate["fansub_identity"] = release_group(title, candidate.get("fansub"))
+        if profile == "finished" and (not candidate["is_pack"] or not set(getattr(query, "season_episodes", ())).issubset(episodes)):
+            continue
+        if getattr(query, "locked_group", "") and candidate["fansub_identity"] != query.locked_group:
+            continue
         candidate["episodes"] = list(episodes)
         candidate["preview_episodes"] = {str(season_num): list(episodes)}
         if row.get("preview_episodes_authoritative"):

@@ -225,6 +225,8 @@ class SubscribeHandler:
                 if not progress:
                     return None
                 subscribe, new_lack = progress
+                if mediainfo.type == MediaType.TV and not int(subscribe.total_episode or 0):
+                    return new_lack
                 if new_lack != 0:
                     return new_lack
                 subscribe_id = int(getattr(subscribe, "id", 0) or 0)

@@ -1,11 +1,14 @@
 """把 MoviePilot 当前订阅的缺集与三个动漫渠道的磁力候选对应。"""
 
+from datetime import date
+
 from app.chain.media import MediaChain
 from app.core.context import MediaInfo
 from app.db.subscribe_oper import SubscribeOper
 from app.log import logger
 from app.schemas.types import MediaType
 
+from .config import profile_settings
 from .platform_rules import PlatformRuleService
 from .media import is_subscribe_best_version, is_actionable_subscribe, media_identity, recognize_media, subscribe_media_key
 from .search import SearchQuery
@@ -31,6 +34,31 @@ def subscription_media(sub):
                      original_title=getattr(sub, "original_title", None), tmdb_id=getattr(sub, "tmdbid", None))
 
 
+def season_profile(media, sub, config):
+    """按订阅覆盖设置和 MoviePilot 元数据判断目标季的播出状态。"""
+    if media.type == MediaType.MOVIE:
+        return "movie"
+    for key in ("finished", "airing"):
+        if str(sub.id) in set(map(str, config[f"{key}_subscription_ids"])):
+            return key
+    tmdb = getattr(media, "tmdb_info", None) or {}
+    status = str(getattr(media, "status", "") or tmdb.get("status", "")).casefold()
+    if status in {"ended", "canceled", "cancelled", "finished", "完结", "已完结"}:
+        return "finished"
+    season = int(sub.season if sub.season is not None else 1)
+    last = tmdb.get("last_episode_to_air") or {}
+    if (last.get("season_number") or 0) > season:
+        return "finished"
+    if last.get("season_number") == season and last.get("episode_type") == "finale":
+        return "finished"
+    today = date.today().isoformat()
+    for entry in getattr(media, "season_info", None) or []:
+        air_date = entry.get("air_date")
+        if (entry.get("season_number") or 0) > season and air_date and air_date <= today:
+            return "finished"
+    return "airing"
+
+
 class SubscriptionSync:
     def __init__(self, config, registry):
         self.config = config
@@ -40,7 +68,8 @@ class SubscriptionSync:
 
     def search(self, query):
         results = []
-        for rank, key in enumerate(self.config["search_source_order"]):
+        config = profile_settings(self.config, getattr(query, "profile", "airing"))
+        for rank, key in enumerate(config["search_source_order"]):
             provider = self.registry.get(key)
             if provider:
                 try:
@@ -83,29 +112,48 @@ class SubscriptionSync:
         movie = media.type == MediaType.MOVIE
         season = int(sub.season if sub.season is not None else 1) if not movie else None
         start = max(1, int(sub.start_episode or 1))
-        wanted = {1} if movie else set(range(start, int(sub.total_episode or 0) + 1))
         identity = target_identity(sub)
-        wanted -= positive_ints(sub.note or []) | queue.covered(identity)
-        if not wanted:
+        profile = season_profile(media, sub, self.config)
+        total = int(sub.total_episode or 0)
+        if profile == "finished" and not total:
+            total = max(positive_ints((getattr(media, "seasons", {}) or {}).get(season, [])), default=0)
+        expected = {1} if movie else set(range(start, total + 1))
+        existing = positive_ints(sub.note or []) | queue.covered(identity)
+        wanted = expected - existing
+        open_ended = profile == "airing" and not total
+        if not wanted and not open_ended:
             return
         source, media_id = media_identity(sub)
-        query = SearchQuery(media, media.type, season, tuple(sorted(wanted)) if not movie else (), subscribe=sub)
-        for row in self.search(query):
+        lock = queue.locked_group(identity) if not movie else ""
+        query = SearchQuery(media, media.type, season, tuple(sorted(wanted)) if not movie else (), subscribe=sub,
+                            profile=profile, locked_group=lock,
+                            season_episodes=tuple(sorted(expected)) if profile == "finished" else ())
+        results = self.search(query)
+        if open_ended:
+            wanted = {ep for row in results for ep in positive_ints(row.get("episodes", [])) if ep >= start} - existing
+        for row in results:
             episodes = positive_ints(row.get("episodes") or [])
             if movie and (episodes or extract_season(row["title"]) is not None):
                 continue
             covered = wanted & ({1} if movie else episodes)
             if not covered:
                 continue
-            target = {"identity": identity, "episodes": sorted(covered),
+            group = row.get("fansub_identity")
+            if profile == "airing" and (not group or (lock and group != lock)):
+                continue
+            target = {"release_group": group, "identity": identity, "episodes": sorted(covered),
                       "media": {"title": sub.name or media.title,
                                 "type": media.type.value, "year": getattr(sub, "year", None) or getattr(media, "year", None),
                                 "tmdb_id": getattr(media, "tmdb_id", None), "season": season,
                                 "media_source": source, "media_id": media_id,
                                 "custom_words": getattr(sub, "custom_words", None),
                                 "media_category": getattr(sub, "media_category", None)}}
-            result = queue.submit(row["url"], row["title"], target, channel=row.get("source") or "")
+            result = queue.submit(row["url"], row["title"], target, channel=row.get("source") or "", profile=profile)
+            if result.get("status") == "submitting":
+                break
             if result["success"]:
+                if profile == "airing":
+                    lock = group
                 wanted -= covered
                 if not wanted:
                     break

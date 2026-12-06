@@ -18,16 +18,17 @@
           <img :src="qr.qrcode" alt="使用 115 客户端扫描登录" width="180" />
           <v-btn :disabled="busy" @click="checkQr">检查扫码状态</v-btn>
         </div>
+        <v-switch v-model="config.organize_after_transfer" label="离线完成后整理到媒体库" color="primary" />
+        <v-select v-model="profile" label="目录类型" :items="profileItems" />
         <v-text-field
           class="mt-4"
-          v-model="config.p115_transfer_path"
+          v-model="active.p115_transfer_path"
           label="115 离线保存目录"
           hint="提交任务时自动创建缺少的目录"
           persistent-hint />
-        <v-btn :disabled="busy" @click="browse(config.p115_transfer_path)">浏览已保存账号的目录</v-btn>
-        <v-switch v-model="config.organize_after_transfer" label="离线完成后整理到媒体库" color="primary" />
+        <v-btn :disabled="busy" @click="browse(active.p115_transfer_path)">浏览已保存账号的目录</v-btn>
         <v-text-field
-          v-model="config.p115_media_path"
+          v-model="active.p115_media_path"
           label="115 媒体库目录"
           hint="在此目录下按 MoviePilot 的分类和重命名模板整理"
           persistent-hint />
@@ -46,6 +47,18 @@
             { title: '仅指定订阅', value: 'include' },
           ]" />
         <v-combobox v-model="config[idField]" label="订阅 ID" multiple chips closable-chips />
+        <v-combobox
+          v-model="config.finished_subscription_ids"
+          label="指定为完结的订阅 ID"
+          multiple
+          chips
+          closable-chips />
+        <v-combobox
+          v-model="config.airing_subscription_ids"
+          label="指定为新番的订阅 ID"
+          multiple
+          chips
+          closable-chips />
         <v-switch v-model="config.auto_subscribe_enabled" label="启用榜单自动订阅" />
         <template v-if="config.auto_subscribe_enabled">
           <v-text-field v-model="config.auto_subscribe_cron" label="榜单订阅 Cron" />
@@ -59,11 +72,13 @@
         </template>
       </section>
       <section v-show="panel === 'filters'">
-        <GroupRules :config="config" :presets="groups" />
+        <v-select v-model="profile" label="选源规则" :items="profileItems" />
+        <p>{{ strategy[profile] }}</p>
+        <GroupRules :key="profile" :config="active" :presets="groups" />
         <details>
           <summary>通用过滤正则</summary>
           <div class="regex-fields">
-            <v-text-field v-for="[key, label] in filters" :key="key" v-model="config[key]" :label="label" />
+            <v-text-field v-for="[key, label] in filters" :key="key" v-model="active[key]" :label="label" />
           </div>
         </details>
       </section>
@@ -79,7 +94,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from "vue"
+import { computed, onMounted, ref, watch } from "vue"
 import GroupRules from "./GroupRules.vue"
 import { usePlugin } from "../api/usePlugin"
 
@@ -89,6 +104,21 @@ const { api, busy, message, error, run } = usePlugin(props)
 const panel = ref("drive")
 const config = ref({})
 const groups = ref([])
+const profile = ref("airing")
+const profileItems = [
+  { title: "新番", value: "airing" },
+  { title: "完结剧集", value: "finished" },
+  { title: "剧场版", value: "movie" },
+]
+const strategy = {
+  airing: "同一订阅、同一季沿用首次受理的发布组。该组暂未更新时继续等待。",
+  finished: "只选择集号覆盖订阅整季的合集。",
+  movie: "按剧场版规则搜索电影资源。",
+}
+const active = computed(() => (profile.value === "airing" ? config.value : config.value.profiles[profile.value]))
+watch(profile, () => {
+  dirs.value = null
+})
 const rankings = ["mikan", "bangumi", "anilist", "tmdb", "douban", "maoyan", "netflix"]
 const filters = [
   ["exclude_re", "排除规则"],
@@ -101,7 +131,7 @@ const qr = ref(null)
 const idField = computed(() =>
   config.value.subscribe_filter_mode === "include" ? "include_subscribes" : "exclude_subscribes",
 )
-const parent = computed(() => config.value.p115_transfer_path.split("/").slice(0, -1).join("/") || "/")
+const parent = computed(() => active.value.p115_transfer_path.split("/").slice(0, -1).join("/") || "/")
 onMounted(async () => {
   const result = await run(() => api.get("config/load"))
   if (result) {
@@ -111,10 +141,11 @@ onMounted(async () => {
   }
 })
 async function browse(path) {
+  const selection = profile.value
   const result = await run(() => api.get("cloud/directories", { params: { path: path || "/" } }))
-  if (result) {
+  if (result && selection === profile.value) {
     dirs.value = result.data
-    config.value.p115_transfer_path = path || "/"
+    active.value.p115_transfer_path = path || "/"
   }
 }
 async function startQr() {

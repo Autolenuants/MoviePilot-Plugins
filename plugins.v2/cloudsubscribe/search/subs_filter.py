@@ -4,6 +4,7 @@
 标题归属判定见 :mod:`matching`。
 """
 
+import unicodedata
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -152,6 +153,18 @@ def extract_fansub_from_title(title: str) -> Optional[str]:
             continue
         return cleaned
     return None
+
+
+def release_group(title, group=None):
+    """规范化署名，保留联合发布组身份。"""
+    prefix = re.match(r"^\s*[\[【]([^\]】]+)[\]】]", str(title or ""))
+    label = str(group or (prefix.group(1) if prefix else ""))
+    if prefix and re.search(r"[&＆×+]", prefix.group(1)):
+        label = prefix.group(1)
+    if not label or _TECHNICAL_TAG_RE.fullmatch(label):
+        return ""
+    normalized = unicodedata.normalize("NFKC", label).casefold()
+    return re.sub(r"[\s._-]+", "", normalized)
 
 
 def is_special_release(title: str) -> bool:

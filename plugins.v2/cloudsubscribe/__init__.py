@@ -15,7 +15,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from . import subscribe as _subscribe_providers  # 导入时注册榜单
-from .core.config import DEFAULTS, clean_config, validate_config
+from .core.config import DEFAULTS, clean_config, profile_settings, validate_config
 from .core.offline import OfflineQueue
 from .core.search import SearchQuery
 from .core.storage import CloudSubscribeDataStore
@@ -64,7 +64,9 @@ class CloudSubscribe(_PluginBase):
         account = hashlib.sha256((match.group(1) if match else cookie).encode()).hexdigest()[:16] if cookie else ""
         self.queue = OfflineQueue(self.store.repositories.history, self.drive, account,
                                   config.get("p115_transfer_path") or "/", self.sync.advance,
-                                  config.get("p115_media_path") if config.get("organize_after_transfer") else "")
+                                  config.get("p115_media_path") if config.get("organize_after_transfer") else "",
+                                  {key: (value["p115_transfer_path"], value["p115_media_path"] if config["organize_after_transfer"] else "")
+                                   for key, value in config["profiles"].items()})
         if self._enabled:
             scheduler = BackgroundScheduler(timezone=settings.TZ)
             scheduler.add_job(self.run_sync, self._cron(config["cron"], DEFAULTS["cron"]),
@@ -199,15 +201,16 @@ class CloudSubscribe(_PluginBase):
         title = str(payload.get("keyword") or payload.get("title") or "").strip()
         if not title:
             return {"success": False, "message": "请输入作品名"}
-        movie = payload.get("media_type") in ("movie", "电影")
+        movie = payload.get("media_type") in ("movie", "电影") or payload.get("profile") == "movie"
         kind = MediaType.MOVIE if movie else MediaType.TV
         try:
             season = None if movie else max(0, int(payload.get("season", 1)))
         except (TypeError, ValueError):
             return {"success": False, "message": "季号无效"}
         query = SearchQuery(MediaInfo(title=title, type=kind), kind, season,
-                            keyword=title, resource_list_mode=True)
-        return {"success": True, "data": self.sync.search(query)}
+                            keyword=title, resource_list_mode=True, profile="movie" if movie else (
+                                "finished" if payload.get("profile") == "finished" else "airing"))
+        return {"success": True, "data": [{**row, "profile": query.profile} for row in self.sync.search(query)]}
 
     def submit(self, payload: dict):
         values = payload.get("resources") or payload.get("resource_links") or payload.get("url")
@@ -219,7 +222,8 @@ class CloudSubscribe(_PluginBase):
             results = []
             for value in values:
                 entry = value if isinstance(value, dict) else {"url": value}
-                results.append(self.queue.submit(entry.get("url"), entry.get("title") or "", channel=entry.get("source") or ""))
+                results.append(self.queue.submit(entry.get("url"), entry.get("title") or "", channel=entry.get("source") or "",
+                                                 profile=entry.get("profile") or payload.get("profile") or "airing"))
             return {"success": all(r["success"] for r in results), "data": results,
                     "message": "；".join(dict.fromkeys(r["message"] for r in results))}
 
@@ -252,7 +256,9 @@ class CloudSubscribe(_PluginBase):
                 return {"success": False, "message": "请选择当前 115 账号已完成的离线任务"}
             if row.get("organize"):
                 return {"success": False, "message": row["organize"].get("message") or "任务已进入整理流程"}
-            root = self._applied_config.get("p115_media_path")
+            old_movie = any(t.get("media", {}).get("type") == MediaType.MOVIE.value for t in row.get("targets", []))
+            profile = row.get("profile") or ("movie" if old_movie else "airing")
+            root = profile_settings(self._applied_config, profile).get("p115_media_path")
             if not root or root.rstrip("/") == (row.get("save_path") or "/").rstrip("/"):
                 return {"success": False, "message": "请先在设置中保存独立的 115 媒体库目录"}
             task = row.get("completed_task")

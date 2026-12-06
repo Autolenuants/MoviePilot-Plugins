@@ -166,6 +166,9 @@ class SearchQuery:
     resource_list_mode: bool = False
     result_limit: Optional[int] = None
     keyword: Optional[str] = None
+    profile: str = "airing"
+    locked_group: str = ""
+    season_episodes: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)

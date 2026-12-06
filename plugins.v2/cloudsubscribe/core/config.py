@@ -1,5 +1,6 @@
 """115 磁力订阅的配置与旧版兼容。"""
 
+from copy import deepcopy
 import re
 
 from ..search.subs_filter import (
@@ -23,6 +24,16 @@ DEFAULTS.update({
     }],
     "fansub_block": list(DEFAULT_BLOCKED_GROUPS), "custom_groups": [], "hidden_groups": [],
 })
+PROFILE_KEYS = ("p115_transfer_path", "p115_media_path", "search_source_order", "fansub_order", "fansub_block",
+                "hidden_groups", "custom_groups", "exclude_re", "no_subs_re", "chinese_re")
+DEFAULTS.update({"profiles": {}, "finished_subscription_ids": [], "airing_subscription_ids": []})
+
+
+def profile_settings(config, profile):
+    """选择一种动漫类型的目录、搜索平台和过滤规则。"""
+    return config if profile == "airing" else config["profiles"][profile]
+
+
 _RULE_ALIASES = {"exclude_re": ("exclude_re", "filter_exclude"), "no_subs_re": ("no_subs_re", "fansub_exclude"),
                  "chinese_re": ("chinese_re",), "fansub_order": ("fansub_order", "fansub_priority", "fansubs")}
 
@@ -64,7 +75,7 @@ def migrate_rules(raw, sources):
     return updates
 
 
-def clean_config(raw):
+def _clean_common(raw):
     """读取统一规则并保留各渠道的连接设置。"""
     raw = raw or {}
     config = dict(DEFAULTS)
@@ -90,7 +101,32 @@ def clean_config(raw):
     return config
 
 
+def clean_config(raw):
+    """从旧配置独立初始化新番、完结和剧场版设置。"""
+    config = _clean_common(raw)
+    profiles = {}
+    for key in ("finished", "movie"):
+        values = {k: deepcopy(config[k]) for k in PROFILE_KEYS}
+        values.update((config.get("profiles") or {}).get(key, {}))
+        normalized = _clean_common(values)
+        profiles[key] = {k: normalized[k] for k in PROFILE_KEYS}
+    config["profiles"] = profiles
+    return config
+
+
 def validate_config(config):
+    _validate_profile(config)
+    for key, profile in config["profiles"].items():
+        try:
+            _validate_profile({**profile, "organize_after_transfer": config["organize_after_transfer"]})
+        except (ValueError, re.error) as exc:
+            label = "完结剧集" if key == "finished" else "剧场版"
+            raise ValueError(f"{label}：{exc}") from exc
+    if set(map(str, config["finished_subscription_ids"])) & set(map(str, config["airing_subscription_ids"])):
+        raise ValueError("同一订阅 ID 只能指定一种播出状态")
+
+
+def _validate_profile(config):
     if not config["search_source_order"]:
         raise ValueError("请至少启用一个搜索平台")
     for group in config["custom_groups"]:

@@ -7,16 +7,18 @@ from app.log import logger
 
 from .platform_history import record_placements
 from .organize import build_plan, task_files
+from ..search.subs_filter import release_group
 from ..search.btih import magnet_hash
 
 
 class OfflineQueue:
     """每个账号和 BTIH 对应一条历史，受理前保存意图以支持重启恢复。"""
 
-    def __init__(self, history, drive, account, path, advance, library=""):
+    def __init__(self, history, drive, account, path, advance, library="", profiles=None):
         self.history = history
         self.drive = drive
         self.account = account
+        self.profiles = profiles or {}
         self.library = library
         self.path = path
         self.advance = advance
@@ -27,16 +29,19 @@ class OfflineQueue:
         return bool(self.account and digest and row.get("account") == self.account
                     and row.get("record_id") == f"115:{self.account}:{digest}")
 
-    def submit(self, uri, title="", target=None, *, retry=False, channel=""):
+    def submit(self, uri, title="", target=None, *, retry=False, channel="", profile="airing"):
         digest = magnet_hash(uri)
         if not digest:
             return {"success": False, "message": "需要含有效 BTIH 的磁力链接"}
         if not self.account:
             return {"success": False, "message": "请先配置 115 账号"}
+        if profile not in ("airing", "finished", "movie"):
+            return {"success": False, "message": "无效的动漫类型"}
+        path, library = self.profiles.get(profile, (self.path, self.library))
         with self.lock:
             record_id = f"115:{self.account}:{digest}"
             row = self.history.get_record(record_id)
-            if row and not retry and row["save_path"].rstrip("/") != self.path.rstrip("/"):
+            if row and not retry and row["save_path"].rstrip("/") != path.rstrip("/"):
                 return {"success": False, "message": "同一磁力已在其他目录登记，请检查离线历史"}
             if row and target and not any(t["identity"] == target["identity"] and t["episodes"] == target["episodes"]
                                           for t in row["targets"]):
@@ -52,10 +57,10 @@ class OfflineQueue:
             if not row:
                 row = {"record_id": record_id, "account": self.account, "url": uri.strip(),
                        "resource_type": "magnet", "channel": channel, "drive": "115", "title": title or digest,
-                       "time": datetime.now().isoformat(timespec="seconds"), "save_path": self.path,
+                       "time": datetime.now().isoformat(timespec="seconds"), "save_path": path, "profile": profile,
                        "targets": [target] if target else [], "source": "subscribe" if target else "manual"}
-                if self.library:
-                    row["organize"] = {"root": self.library, "state": "waiting"}
+                if library:
+                    row["organize"] = {"root": library, "state": "waiting"}
             row["status"] = "submitting"
             self.history.put_record(row)
             if retry:
@@ -74,6 +79,8 @@ class OfflineQueue:
             else:
                 ok = self.drive.add_offline_download(row["url"], row["save_path"])
             row["status"] = "queued" if ok else "failed"
+            if ok:
+                row["accepted"] = True
             self.history.put_record(row)
             return {"success": bool(ok), "status": row["status"],
                     "message": "115 已受理" if ok else "115 未受理，请检查账号、额度与目录"}
@@ -135,7 +142,7 @@ class OfflineQueue:
         job = row["organize"]
         try:
             count = self.drive.clean_task_directories(
-                job["task"], row["save_path"], [job["root"], self.path, self.library, *protected_paths]
+                job["task"], row["save_path"], [job["root"], self.path, self.library, *(p for paths in self.profiles.values() for p in paths), *protected_paths]
             )
             job.update(cleaned=True, message=f"已整理，已清理 {count} 个空目录" if count else "已整理")
         except Exception as exc:
@@ -176,6 +183,21 @@ class OfflineQueue:
                     if row.get("organize"):
                         self.organize(row)
                     self._advance(row)
+
+    def locked_group(self, identity):
+        """沿用同一账号、订阅和季最早受理记录的发布组。"""
+        rows = sorted(self.history.list_all(), key=lambda row: str(row.get("time") or ""))
+        for row in rows:
+            if not self.owns(row) or row.get("profile", "airing") != "airing":
+                continue
+            if not row.get("accepted") and row["status"] in ("failed", "submitting"):
+                continue
+            for target in row.get("targets", []):
+                if target.get("identity") == identity:
+                    group = target.get("release_group") or release_group(row.get("title"))
+                    if group:
+                        return group
+        return ""
 
     def covered(self, identity):
         """忽略失效或失败的任务，只扣除同一订阅身份已经占用的集。"""
