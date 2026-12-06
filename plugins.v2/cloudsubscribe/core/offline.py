@@ -30,7 +30,7 @@ class OfflineQueue:
         return bool(self.account and digest and row.get("account") == self.account
                     and row.get("record_id") == f"115:{self.account}:{digest}")
 
-    def submit(self, uri, title="", target=None, *, retry=False, channel="", profile="airing"):
+    def submit(self, uri, title="", target=None, *, retry=False, channel="", profile="airing", destination=None):
         digest = magnet_hash(uri)
         if not digest:
             return {"success": False, "message": "需要含有效 BTIH 的磁力链接"}
@@ -38,7 +38,7 @@ class OfflineQueue:
             return {"success": False, "message": "请先配置 115 账号"}
         if profile not in ("airing", "finished", "movie"):
             return {"success": False, "message": "无效的动漫类型"}
-        path, library = self.profiles.get(profile, (self.path, self.library))
+        path, library = destination or self.profiles.get(profile, (self.path, self.library))
         with self.lock:
             record_id = f"115:{self.account}:{digest}"
             row = self.history.get_record(record_id)

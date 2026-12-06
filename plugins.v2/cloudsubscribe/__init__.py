@@ -20,9 +20,11 @@ from .core.offline import OfflineQueue
 from .core.search import SearchQuery
 from .core.storage import CloudSubscribeDataStore
 from .core.subscribe import AutoSubscribeService
-from .core.subscription_sync import SubscriptionSync
+from .core.subscription_sync import SubscriptionSync, subscription_media, target_identity
 from .core.takeover import intercept_subscription
 from .drive.p115 import P115ClientManager
+from .search.btih import magnet_hash
+from .search.matching import positive_ints
 from .search.registry import create_search_registry
 from .search.subs_filter import FANSUB_PRESETS
 
@@ -281,6 +283,8 @@ class CloudSubscribe(_PluginBase):
                      "can_clean": self._enabled and self.queue.owns(r) and self._needs_cleanup(r),
                      "organization": (r.get("organize") or {}).get("message"),
                      "retry_organize": self.queue.owns(r) and (r.get("organize") or {}).get("state") == "error",
+                     "can_research": self._enabled and self.queue.can_redownload(r)
+                     and any((target.get("media") or {}).get("title") for target in r["targets"]),
                      "can_redownload": self._enabled and self.queue.can_redownload(r),
                      "retryable": self.queue.owns(r) and r["status"] in ("failed", "submitting")}
                     for r in rows]
@@ -376,6 +380,65 @@ class CloudSubscribe(_PluginBase):
             self._refresh_shared_drive()
             return self.queue.redownload(str(payload.get("record_id") or ""))
 
+    def research_history(self, payload: dict) -> dict:
+        """按历史订阅的作品和季集查找其他磁力，并在用户选中后提交"""
+        with self._lock:
+            if not self._enabled:
+                return {"success": False, "message": "请先启用插件"}
+            self._refresh_shared_drive()
+            row = self.queue.history.get_record(str(payload.get("record_id") or ""))
+            if not row or not self.queue.can_redownload(row):
+                return {"success": False, "message": "请选择当前 115 账号已完成的订阅任务"}
+
+            selection = payload.get("url")
+            original = magnet_hash(row["url"])
+            results = []
+            for index, target in enumerate(row["targets"]):
+                if selection is not None and index != payload.get("target_index"):
+                    continue
+                media = target.get("media") or {}
+                title = media.get("title")
+                episodes = positive_ints(target.get("episodes") or [])
+                if not title or not episodes:
+                    continue
+                if media.get("type") not in (MediaType.TV.value, MediaType.MOVIE.value):
+                    continue
+                kind = MediaType(media["type"])
+                movie = kind == MediaType.MOVIE
+                profile = row.get("profile") or ("movie" if movie else "airing")
+                requested = tuple(sorted(episodes)) if not movie else ()
+                identity = target["identity"]
+                sub = SubscribeOper().get(identity[0])
+                media_info = (subscription_media(sub) if sub and target_identity(sub) == identity else
+                              MediaInfo(title=title, type=kind, year=media.get("year")))
+                query = SearchQuery(
+                    media_info,
+                    kind, media.get("season"), requested, profile=profile,
+                    season_episodes=requested if profile == "finished" else (),
+                )
+                for candidate in self.sync.search(query):
+                    if magnet_hash(candidate["url"]) == original:
+                        continue
+                    covered = episodes if movie else episodes & positive_ints(candidate.get("episodes") or [])
+                    if not covered:
+                        continue
+                    if selection is not None:
+                        if magnet_hash(selection) != magnet_hash(candidate["url"]):
+                            continue
+                        replacement = {
+                            **target, "episodes": sorted(covered), "applied": False,
+                            "release_group": candidate.get("fansub_identity"),
+                        }
+                        return self.queue.submit(
+                            candidate["url"], candidate["title"], replacement,
+                            channel=candidate.get("source") or "", profile=profile,
+                            destination=(row["save_path"], (row.get("organize") or {}).get("root", "")),
+                        )
+                    results.append({**candidate, "target_index": index, "matched_episodes": sorted(covered) if not movie else []})
+            if selection is not None:
+                return {"success": False, "message": "该资源已不在候选中，请重新搜寻"}
+            return {"success": True, "data": results}
+
     def qr_start(self):
         return {"success": True, "data": self.drive.create_qrcode_login()}
 
@@ -393,6 +456,7 @@ class CloudSubscribe(_PluginBase):
             ("/resource/search_resources", "POST", self.search_resources), ("/sync/manual", "POST", self.submit),
             ("/offline", "GET", self.history), ("/offline/refresh", "POST", self.refresh),
             ("/history/clean", "POST", self.clean_history),
+            ("/history/research", "POST", self.research_history),
             ("/history/redownload", "POST", self.redownload),
             ("/history/retry", "POST", self.retry), ("/history/organize", "POST", self.organize_history),
         ]

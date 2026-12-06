@@ -1,7 +1,7 @@
 import base64
 from unittest.mock import MagicMock, patch
 
-from offline_fixture import PluginCase, magnet
+from offline_fixture import PluginCase, magnet, release
 
 
 class OfflineEndpoints(PluginCase):
@@ -10,7 +10,7 @@ class OfflineEndpoints(PluginCase):
         self.assertEqual(set(routes), {"/config/load", "/config/save", "/qrcode", "/qrcode/check",
                                        "/cloud/directories", "/sync/start", "/resource/search_resources",
                                        "/sync/manual", "/offline", "/offline/refresh", "/history/retry", "/history/organize",
-                                       "/history/clean", "/history/redownload"})
+                                       "/history/clean", "/history/redownload", "/history/research"})
         self.assertTrue(all(r["auth"] == "bear" for r in routes.values()))
         for name in ("/search/unlock", "/search/preview", "/strm/port_check", "/checkin/{provider}",
                      "/webhook/emby", "/sync/manual/resolve", "/history/upgrade", "/history/play/{item_id}"):
@@ -67,6 +67,35 @@ class OfflineEndpoints(PluginCase):
         self.assertTrue(self.plugin.retry(payload)["success"])
         self.assertEqual(queue.history.get_record(row["record_id"])["status"], "queued")
         self.drive.remove_offline_task_record.assert_not_called()
+
+    def test_research_completed_subscription_and_submit_only_matched_alternative(self):
+        self.oper.get.return_value = None
+        target = {"identity": [3, "电视剧", "themoviedb:123", 1], "episodes": [3],
+                  "media": {"title": "Example Show", "type": "电视剧", "season": 1}}
+        queue = self.plugin.queue
+        queue.submit(magnet("A"), "Original", target, destination=("/Original", "/Library"))
+        row = queue.history.list_all()[0]
+        row["status"] = "completed"
+        queue.history.put_record(row)
+        self.drive.add_offline_download.reset_mock()
+        self.candidates([release("A", "LoliHouse", 3), release("B", "SweetSub", 3),
+                         release("C", "SweetSub", 4), release("D", "DBD-Raws", 3)])
+        payload = {"record_id": row["record_id"]}
+        self.assertTrue(self.plugin.history()["data"][0]["can_research"])
+        result = self.plugin.research_history(payload)
+        self.assertEqual([(item["url"], item["matched_episodes"]) for item in result["data"]],
+                         [(magnet("B"), [3])])
+        self.drive.add_offline_download.assert_not_called()
+        for url in (magnet("A"), magnet("C"), magnet("D")):
+            self.assertFalse(self.plugin.research_history({**payload, "target_index": 0, "url": url})["success"])
+
+        self.assertTrue(self.plugin.research_history({**payload, "target_index": 0, "url": magnet("B")})["success"])
+        self.drive.add_offline_download.assert_called_once_with(magnet("B"), "/Original")
+        self.drive.remove_offline_task_record.assert_not_called()
+        self.assertEqual(queue.history.get_record(row["record_id"]), row)
+        new = queue.history.get_record(f"115:{queue.account}:" + "B" * 40)
+        self.assertEqual(new["organize"]["root"], "/Library")
+        self.assertEqual(new["targets"][0]["episodes"], [3])
 
     def test_remove_offline_task_preserves_files(self):
         client = self.plugin.drive

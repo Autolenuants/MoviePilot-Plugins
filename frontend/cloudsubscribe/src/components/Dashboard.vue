@@ -5,7 +5,7 @@
       <v-btn variant="outlined" :disabled="busy" @click="load(true)">刷新状态</v-btn>
       <v-btn color="primary" :disabled="busy" @click="sync">检查订阅</v-btn>
     </v-card-actions>
-    <v-alert v-if="message" :type="error ? 'error' : 'info'">{{ message }}</v-alert>
+    <v-alert v-if="message && !researchTask" :type="error ? 'error' : 'info'">{{ message }}</v-alert>
     <v-progress-linear v-if="busy" indeterminate />
     <v-list lines="two" class="mx-3 mb-3 border rounded-lg" v-if="rows.length">
       <v-list-item
@@ -26,27 +26,56 @@
             size="small">
             {{ states[row.status] || row.status || "旧版记录" }}
           </v-chip>
-          <v-btn
-            v-if="row.can_organize"
-            :disabled="busy"
-            color="primary"
-            variant="tonal"
-            @click="historyAction(row, 'organize')">
-            手动整理
-          </v-btn>
-          <v-btn v-if="row.can_clean" :disabled="busy" @click="historyAction(row, 'clean')">
-            清理空目录
-          </v-btn>
-          <v-btn v-if="row.retryable || row.retry_organize" :disabled="busy" @click="historyAction(row, 'retry')">
-            {{ row.retry_organize ? "重试整理" : "重试" }}
-          </v-btn>
-          <v-btn v-if="row.can_redownload" :disabled="busy" @click="historyAction(row, 'redownload')">
-            重新下载
-          </v-btn>
+          <div v-if="rowActions(row).length" class="history-actions">
+            <v-tooltip v-for="action in rowActions(row)" :key="action.key" :text="action.label" location="top">
+              <template #activator="{ props: tooltipProps }">
+                <v-btn
+                  v-bind="tooltipProps"
+                  :aria-label="action.label"
+                  :icon="action.icon"
+                  :disabled="busy"
+                  variant="text"
+                  density="comfortable"
+                  size="small"
+                  @click="action.key === 'research' ? research(row) : historyAction(row, action.key)" />
+              </template>
+            </v-tooltip>
+          </div>
         </template>
       </v-list-item>
     </v-list>
     <v-card-text v-else-if="!busy && !error">暂无离线历史。</v-card-text>
+    <v-dialog :model-value="Boolean(researchTask)" max-width="660" @update:model-value="closeResearch">
+      <v-card title="重新搜寻">
+        <v-card-text>
+          <p class="text-body-2 mb-3">{{ researchTask?.title }}</p>
+          <v-progress-linear v-if="busy" indeterminate />
+          <v-alert v-if="message" :type="error ? 'error' : 'info'">{{ message }}</v-alert>
+          <v-list v-if="alternatives.length" density="compact" lines="two" class="border rounded-lg">
+            <v-list-item
+              v-for="row in alternatives"
+              :key="row.target_index + ':' + row.url"
+              :title="row.title"
+              :subtitle="
+                [row.source, row.matched_episodes.length && '匹配第 ' + row.matched_episodes.join('、') + ' 集']
+                  .filter(Boolean)
+                  .join(' · ')
+              ">
+              <template #append>
+                <v-btn variant="tonal" size="small" :disabled="busy" @click="downloadAlternative(row)">
+                  离线到 115
+                </v-btn>
+              </template>
+            </v-list-item>
+          </v-list>
+          <p v-else-if="!busy && !error">没有找到匹配的其他资源。</p>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" :disabled="busy" @click="closeResearch(false)">关闭</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
   </v-card>
 </template>
 <script setup>
@@ -58,6 +87,19 @@ import StatsGrid from "./dashboard/StatsGrid.vue"
 const props = defineProps({ api: [Object, Function], pluginId: String })
 const { api, busy, message, error, run } = usePlugin(props)
 const rows = ref([])
+const researchTask = ref(null)
+const alternatives = ref([])
+
+function rowActions(row) {
+  return [
+    row.can_organize && { key: "organize", label: "手动整理", icon: "mdi-folder-move-outline" },
+    row.can_clean && { key: "clean", label: "清理空目录", icon: "mdi-folder-remove-outline" },
+    row.retry_organize && { key: "retry", label: "重试整理", icon: "mdi-folder-sync-outline" },
+    row.retryable && !row.retry_organize && { key: "retry", label: "重试", icon: "mdi-refresh" },
+    row.can_redownload && { key: "redownload", label: "重新下载", icon: "mdi-download-outline" },
+    row.can_research && { key: "research", label: "重新搜寻", icon: "mdi-magnify" },
+  ].filter(Boolean)
+}
 const stats = computed(() => [
   { title: "全部记录", value: rows.value.length, icon: "mdi-history", color: "primary" },
   {
@@ -109,9 +151,45 @@ async function historyAction(row, action) {
   message.value = result?.message || feedback
   error.value = failed
 }
+async function research(row) {
+  alternatives.value = []
+  researchTask.value = row
+  const result = await run(() => api.post("history/research", { record_id: row.record_id }))
+  if (result) alternatives.value = result.data
+}
+function closeResearch(open) {
+  if (open || busy.value) return
+  researchTask.value = null
+  message.value = ""
+  error.value = false
+}
+async function downloadAlternative(row) {
+  const result = await run(() =>
+    api.post("history/research", {
+      record_id: researchTask.value.record_id,
+      target_index: row.target_index,
+      url: row.url,
+    }),
+  )
+  if (result) {
+    closeResearch(false)
+    await load()
+    message.value = result.message
+  }
+}
 onMounted(() => {
   load()
-  timer = setInterval(() => load(), 60000)
+  timer = setInterval(() => {
+    if (!researchTask.value) load()
+  }, 60000)
 })
 onUnmounted(() => clearInterval(timer))
 </script>
+
+<style scoped>
+.history-actions {
+  display: flex;
+  align-items: center;
+  margin-inline-start: 4px;
+}
+</style>
