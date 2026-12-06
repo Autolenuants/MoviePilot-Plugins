@@ -355,11 +355,15 @@ def missing_episode_coverage(
     return 1, covered
 
 
-def is_anime_media(media: Any, candidate: Optional[Any] = None) -> bool:
+def is_anime_media(
+    media: Any, candidate: Optional[Any] = None, *, allow_other_languages: bool = False
+) -> bool:
     """判断媒体是否属于日本动漫番剧或动画电影。
 
     判定顺序：二次元平台 ID → 纯动漫渠道来源 → 明确分类 → 日语原声 + 动画类型。
     任何一条命中即可，避免因元数据字段缺失而整条渠道被跳过。
+
+    :param allow_other_languages (bool): 允许通过明确的动画类型识别非日语作品
     """
     targets = [t for t in (candidate, media) if t is not None]
     if not targets:
@@ -393,7 +397,7 @@ def is_anime_media(media: Any, candidate: Optional[Any] = None) -> bool:
 
     for target in targets:
         lang = str(_get(target, "original_language") or "").lower()
-        if lang != "ja":
+        if lang != "ja" and not allow_other_languages:
             continue
         genre_ids = _get(target, "genre_ids")
         if genre_ids:
@@ -412,7 +416,7 @@ def is_anime_media(media: Any, candidate: Optional[Any] = None) -> bool:
                 if any(kw in name for kw in ("动画", "Animation", "动漫", "Anime")):
                     return True
         # 日语原声 + 剧集形态，基本可判定为日番（覆盖元数据缺少类型的情况）
-        if str(_get(target, "media_type") or "").lower() in {"tv", "电视剧"}:
+        if lang == "ja" and str(_get(target, "media_type") or "").lower() in {"tv", "电视剧"}:
             return True
 
     return False

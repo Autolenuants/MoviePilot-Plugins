@@ -103,11 +103,14 @@ class SubscriptionSync:
 
     def run(self, sub, queue, *, requested=None, media=None, require_full=False):
         if not self.included(sub):
+            logger.debug(f"订阅 {sub.id} 未通过订阅范围、状态或洗版检查")
             return
         media = media or subscription_media(sub)
         if not is_anime_media(media, {"category": getattr(sub, "media_category", ""),
                                      "bangumi_id": getattr(sub, "bangumiid", None),
-                                     "anilist_id": getattr(sub, "anilistid", None)}):
+                                     "anilist_id": getattr(sub, "anilistid", None)},
+                              allow_other_languages=True):
+            logger.info(f"订阅 {sub.id} {sub.name} 未识别为动画，跳过磁力检索")
             return
         movie = media.type == MediaType.MOVIE
         season = int(sub.season if sub.season is not None else 1) if not movie else None
@@ -125,6 +128,7 @@ class SubscriptionSync:
             wanted = (requested if open_ended else wanted & requested) - existing
             open_ended = False
         if not wanted and not open_ended:
+            logger.info(f"订阅 {sub.id} {sub.name} 没有待检索的集数")
             return
         source, media_id = media_identity(sub)
         lock = queue.locked_group(identity) if not movie else ""
@@ -132,6 +136,7 @@ class SubscriptionSync:
                             profile=profile, locked_group=lock,
                             season_episodes=tuple(sorted(expected)) if profile == "finished" else ())
         results = self.search(query)
+        logger.info(f"订阅 {sub.id} {sub.name} 季号 {season} 磁力检索找到 {len(results)} 条候选")
         if open_ended:
             wanted = {ep for row in results for ep in positive_ints(row.get("episodes", [])) if ep >= start} - existing
         if require_full and not movie:

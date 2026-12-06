@@ -40,6 +40,9 @@
           <v-btn v-if="row.retryable || row.retry_organize" :disabled="busy" @click="historyAction(row, 'retry')">
             {{ row.retry_organize ? "重试整理" : "重试" }}
           </v-btn>
+          <v-btn v-if="row.can_redownload" :disabled="busy" @click="historyAction(row, 'redownload')">
+            重新下载
+          </v-btn>
         </template>
       </v-list-item>
     </v-list>

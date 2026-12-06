@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from threading import RLock
+from typing import Any, Dict
 
 from app.log import logger
 
@@ -90,6 +91,58 @@ class OfflineQueue:
             if not target.get("applied") and self.advance(target):
                 target["applied"] = True
                 self.history.put_record(row)
+
+    def can_redownload(self, row: Dict[str, Any]) -> bool:
+        """
+        判断是否可重新下载当前账号已完成的订阅任务
+        """
+        return self.owns(row) and row.get("status") == "completed" and bool(row.get("targets"))
+
+    def redownload(self, record_id: str) -> Dict[str, Any]:
+        """
+        使用历史磁力和目录重新提交已完成的订阅任务
+
+        :param record_id (str): 离线历史记录 ID
+
+        :return Dict: 重新提交结果
+        """
+        with self.lock:
+            row = self.history.get_record(record_id)
+            if not row or not self.can_redownload(row):
+                return {"success": False, "message": "请选择当前 115 账号已完成的订阅任务"}
+            digest = magnet_hash(row["url"])
+            try:
+                snapshot = self.drive.get_offline_task_list_snapshot(force=True)
+                if not snapshot["refresh_ok"]:
+                    return {"success": False, "message": "暂时无法确认 115 任务状态，请稍后重试"}
+                remote = next((task for task in snapshot["tasks"] if task["id"] == digest), None)
+                if remote:
+                    old_file_id = (row.get("completed_task") or {}).get("file_id")
+                    parent_id = self.drive.get_pid_by_path(row["save_path"], mkdir=False)
+                    if (remote["state"] != "completed" or not remote.get("parent_id")
+                            or str(remote["parent_id"]) != str(parent_id)
+                            or (old_file_id and str(remote.get("file_id")) != str(old_file_id))):
+                        return {"success": False, "message": "115 上的同一磁力任务与已完成记录不一致"}
+                    self.drive.remove_offline_task_record(digest)
+
+                row.pop("completed_task", None)
+                row.pop("accepted", None)
+                if row.get("organize"):
+                    row["organize"] = {"root": row["organize"]["root"], "state": "waiting"}
+                for target in row["targets"]:
+                    target.pop("applied", None)
+                row.update(status="submitting", time=datetime.now().isoformat(timespec="seconds"))
+                self.history.put_record(row)
+
+                ok = self.drive.add_offline_download(row["url"], row["save_path"])
+                row["status"] = "queued" if ok else "failed"
+                if ok:
+                    row["accepted"] = True
+                self.history.put_record(row)
+                return {"success": bool(ok), "message": "115 已受理重新下载" if ok else "115 未受理，可在离线历史中重试"}
+            except Exception:
+                logger.error(f"重新下载 115 离线任务失败：{record_id}", exc_info=True)
+                return {"success": False, "message": "重新下载失败，请刷新离线状态后重试"}
 
     def organize(self, row):
         job = row["organize"]

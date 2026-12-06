@@ -1,9 +1,26 @@
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from offline_fixture import PluginCase, magnet, release
 
 
 class AnimeProfiles(PluginCase):
+    def test_non_japanese_animation_enters_subscription_search(self):
+        sub = self.subscribe()
+        sub.media_category = "国产剧"
+        sub.note = [1, 2]
+        mod = self.mod("core.subscription_sync")
+        media = SimpleNamespace(type=mod.MediaType.TV, original_language="zh", genre_ids=[18])
+        with patch.object(mod, "subscription_media", return_value=media), patch.object(
+            self.plugin.sync, "search", return_value=[]
+        ) as search:
+            self.assertTrue(self.plugin.run_sync()["success"])
+            search.assert_not_called()
+            media.genre_ids = [16]
+            self.assertTrue(self.plugin.run_sync()["success"])
+            search.assert_called_once()
+            self.assertEqual(search.call_args.args[0].target_episodes, (3, 4))
+
     def test_airing_locks_first_accepted_group_across_restart(self):
         sub = self.subscribe()
         sub.note = [1, 2]
