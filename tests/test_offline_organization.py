@@ -97,6 +97,41 @@ class OfflineOrganizationTest(PluginCase):
         effective = manager.recommend_name.call_args.args[1]
         self.assertEqual((effective.title, effective.year), ("作品", "2023"))
 
+    def test_v3_template_receives_tmdb_episode_titles_once_per_season(self) -> None:
+        """
+        V3 重命名模板收到对应季的 TMDB 分集信息，视频与字幕使用同一集标题
+        """
+        from app.schemas.types import MediaType
+
+        module = self.mod("core.organize")
+        media = {"title": "示例动画", "type": MediaType.TV.value, "season": 2, "tmdb_id": 123}
+        recognized = SimpleNamespace(type=MediaType.TV, title="示例动画", year=2024, tmdb_id=123,
+                                     season=1, episode_group="episode-group")
+        episodes = [SimpleNamespace(episode_number=9, name="真正的第九集标题"),
+                    SimpleNamespace(episode_number=10, name="另一集标题")]
+        tmdb = MagicMock()
+        tmdb.return_value.tmdb_episodes.return_value = episodes
+
+        def recommend_name(meta, mediainfo, episodes_info=None):
+            self.assertEqual(mediainfo.season, 2)
+            title = next(item.name for item in episodes_info if item.episode_number == meta.begin_episode)
+            return f"示例动画/Season 2/示例动画 S02E{meta.begin_episode:02d} {title}.mkv"
+
+        host = {
+            "app.modules.filemanager": SimpleNamespace(FileManagerModule=SimpleNamespace(recommend_name=recommend_name)),
+            "app.chain.tmdb": SimpleNamespace(TmdbChain=tmdb),
+        }
+        files = [("1", "10", "Example.S02E09.mkv"), ("2", "10", "Example.S02E09.zh.srt"),
+                 ("3", "10", "Example.S02E10.mkv")]
+        with patch.dict(sys.modules, host), patch.object(module, "recognize_media", return_value=recognized), patch(
+            "app.core.metainfo.MetaInfo", side_effect=lambda *args, **kwargs: SimpleNamespace(name="示例动画", year=2024),
+        ):
+            actions = module.build_plan(files, "/Library", media)
+        self.assertEqual([action[3] for action in actions], ["示例动画 S02E09 真正的第九集标题.mkv",
+                         "示例动画 S02E09 真正的第九集标题.zh.srt", "示例动画 S02E10 另一集标题.mkv"])
+        self.assertEqual(recognized.season, 1)
+        tmdb.return_value.tmdb_episodes.assert_called_once_with(tmdbid=123, season=2, episode_group="episode-group")
+
     def test_refresh_backfills_only_confirmed_videos_and_can_replay(self):
         from sqlalchemy import Boolean, Column, Integer, String, create_engine
         from sqlalchemy.orm import declarative_base, sessionmaker

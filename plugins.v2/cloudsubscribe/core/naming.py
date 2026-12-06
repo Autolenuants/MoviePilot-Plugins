@@ -1,15 +1,17 @@
 """使用 MoviePilot 的分类配置和模板计算 115 媒体整理目标路径。"""
 
 import copy
+from inspect import signature
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.context import MediaInfo
 from app.core.metainfo import MetaInfo
+from app.log import logger
 from app.modules.filemanager import FileManagerModule
 from app.schemas.types import MediaType
 
-from .media import normalize_season
+from .media import normalize_season, tmdb_id_of
 
 try:
     from app.helper.directory import DirectoryHelper
@@ -31,6 +33,23 @@ except Exception:
 
 class SyncNamingService:
     """沿用原版插件的 MoviePilot 分类和命名规则。"""
+
+    def __init__(self) -> None:
+        self._episode_metadata: Dict[Tuple[int, int, Optional[str]], List[Any]] = {}
+
+    def _season_metadata(self, tmdb_id: int, season: int, episode_group: Optional[str]) -> List[Any]:
+        key = (tmdb_id, season, episode_group)
+        if key not in self._episode_metadata:
+            try:
+                from app.chain.tmdb import TmdbChain
+
+                self._episode_metadata[key] = TmdbChain().tmdb_episodes(
+                    tmdbid=tmdb_id, season=season, episode_group=episode_group,
+                ) or []
+            except Exception as exc:
+                logger.warning(f"读取 TMDB {tmdb_id} 第 {season} 季的命名元数据失败（{type(exc).__name__}）")
+                self._episode_metadata[key] = []
+        return self._episode_metadata[key]
 
     def _platform_classified_root(
             self,
@@ -108,12 +127,23 @@ class SyncNamingService:
         meta.year = getattr(subscribe, "year", None) or effective_media.year
         if season is not None:
             meta.begin_season = season
+            effective_media.season = season
         if episode is not None:
             if hasattr(meta, "set_episode"):
                 meta.set_episode(episode)
             else:
                 meta.begin_episode = episode
-        relative_name = FileManagerModule.recommend_name(meta, effective_media)
+        recommend = FileManagerModule.recommend_name
+        tmdb_id = tmdb_id_of(effective_media) or tmdb_id_of(subscribe)
+        if (effective_media.type == MediaType.TV and episode is not None and tmdb_id
+                and "episodes_info" in signature(recommend).parameters):
+            # V3 的文件管理模块由调用方提供分集元数据，V2 的模块自行查询
+            episodes = self._season_metadata(
+                tmdb_id, normalize_season(season), getattr(effective_media, "episode_group", None),
+            )
+            relative_name = recommend(meta, effective_media, episodes_info=episodes)
+        else:
+            relative_name = recommend(meta, effective_media)
         if not relative_name:
             clean_title = effective_media.title or getattr(subscribe, "name", "") or "Unknown"
             clean_year = getattr(subscribe, "year", None) or effective_media.year or ""
