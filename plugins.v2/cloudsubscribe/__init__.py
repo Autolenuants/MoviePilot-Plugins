@@ -31,7 +31,7 @@ class CloudSubscribe(_PluginBase):
     plugin_name = "115动漫离线助手"
     plugin_desc = "按动漫发布组偏好补全订阅，将磁力离线到 115 指定目录。"
     plugin_icon = "https://raw.githubusercontent.com/odomu/MoviePilot-Plugins/main/icons/cloud.png"
-    plugin_version = "2.0.13"
+    plugin_version = "2.0.14"
     plugin_author = "Autolenuants"
     author_url = "https://github.com/Autolenuants"
     plugin_config_prefix = "cloudsubscribe_"
@@ -58,16 +58,8 @@ class CloudSubscribe(_PluginBase):
     def _apply(self, config):
         self._applied_config = config
         self._enabled = bool(config["enabled"])
-        self.drive = P115ClientManager(str(config.get("cookies") or ""))
         self.sync = SubscriptionSync(config, create_search_registry(config))
-        cookie = self.drive.cookies
-        match = re.search(r"(?:^|;\s*)UID=(\d+)", cookie, re.I)
-        account = hashlib.sha256((match.group(1) if match else cookie).encode()).hexdigest()[:16] if cookie else ""
-        self.queue = OfflineQueue(self.store.repositories.history, self.drive, account,
-                                  config.get("p115_transfer_path") or "/", self.sync.advance,
-                                  config.get("p115_media_path") if config.get("organize_after_transfer") else "",
-                                  {key: (value["p115_transfer_path"], value["p115_media_path"] if config["organize_after_transfer"] else "")
-                                   for key, value in config["profiles"].items()})
+        self._set_drive(self._resolve_cookie(config))
         if self._enabled:
             scheduler = BackgroundScheduler(timezone=settings.TZ)
             scheduler.add_job(self.run_sync, self._cron(config["cron"], DEFAULTS["cron"]),
@@ -77,6 +69,39 @@ class CloudSubscribe(_PluginBase):
                 scheduler.add_job(self.run_rankings, self._cron(config["auto_subscribe_cron"], "0 8 * * *"))
             scheduler.start()
             self._scheduler = scheduler
+
+    def _resolve_cookie(self, config: dict) -> str:
+        if not config["reuse_strmhelper_cookie"]:
+            return str(config.get("cookies") or "")
+        try:
+            helper_config = self.get_config(plugin_id="P115StrmHelper")
+        except Exception:
+            logger.warning("无法读取 115 网盘 STRM 助手的配置")
+            return ""
+        cookie = helper_config.get("cookies") if isinstance(helper_config, dict) else None
+        return cookie.strip() if isinstance(cookie, str) else ""
+
+    def _set_drive(self, cookie: str) -> None:
+        config = self._applied_config
+        drive = P115ClientManager(cookie)
+        uid = re.search(r"(?:^|;\s*)UID=(\d+)", cookie, re.I)
+        account = hashlib.sha256((uid.group(1) if uid else cookie).encode()).hexdigest()[:16] if cookie else ""
+        organize = config["organize_after_transfer"]
+        profiles = {
+            key: (profile["p115_transfer_path"], profile["p115_media_path"] if organize else "")
+            for key, profile in config["profiles"].items()
+        }
+        self.queue = OfflineQueue(
+            self.store.repositories.history, drive, account, config["p115_transfer_path"] or "/",
+            self.sync.advance, config["p115_media_path"] if organize else "", profiles,
+        )
+        self.drive = drive
+
+    def _refresh_shared_drive(self) -> None:
+        if self._applied_config["reuse_strmhelper_cookie"]:
+            cookie = self._resolve_cookie(self._applied_config)
+            if cookie != self.drive.cookies:
+                self._set_drive(cookie)
 
     @staticmethod
     def _cron(value, default):
@@ -115,6 +140,8 @@ class CloudSubscribe(_PluginBase):
                     legacy["custom_groups"] = self._applied_config["custom_groups"] + legacy["custom_groups"]
                 config = clean_config({**self._applied_config, **legacy, **payload})
                 validate_config(config)
+                if config["reuse_strmhelper_cookie"] and not self._resolve_cookie(config):
+                    raise ValueError("115 网盘 STRM 助手未保存 Cookie，请先在该插件登录并保存")
                 for key in ("cron", "auto_subscribe_cron"):
                     CronTrigger.from_crontab(config[key], timezone=settings.TZ)
             except (KeyError, TypeError, ValueError, re.error) as exc:
@@ -176,6 +203,7 @@ class CloudSubscribe(_PluginBase):
 
     def run_sync(self, subscribe_id=None):
         with self._lock:
+            self._refresh_shared_drive()
             if not self._enabled or not self.queue.account:
                 return {"success": False, "message": "请先启用插件并配置 115 账号"}
             self.queue.refresh()
@@ -207,6 +235,7 @@ class CloudSubscribe(_PluginBase):
             return
         with self._lock:
             if self._enabled:
+                self._refresh_shared_drive()
                 intercept_subscription(data, self._applied_config, self.sync, self.queue)
 
     def search_resources(self, payload: dict):
@@ -231,6 +260,7 @@ class CloudSubscribe(_PluginBase):
         with self._lock:
             if not self._enabled:
                 return {"success": False, "message": "请先启用插件"}
+            self._refresh_shared_drive()
             results = []
             for value in values:
                 entry = value if isinstance(value, dict) else {"url": value}
@@ -241,6 +271,7 @@ class CloudSubscribe(_PluginBase):
 
     def history(self):
         with self._lock:
+            self._refresh_shared_drive()
             rows = self.store.repositories.history.list_all()
             data = [{"record_id": r["record_id"], "title": r.get("title") or r.get("file_name"),
                      "status": r.get("status"), "time": r.get("time"), "path": r.get("save_path"),
@@ -258,12 +289,14 @@ class CloudSubscribe(_PluginBase):
     def refresh(self):
         with self._lock:
             if self._enabled:
+                self._refresh_shared_drive()
                 self.queue.refresh()
             return self.history()
 
     def organize_history(self, payload: dict):
         """只按当前账号的历史任务 ID 定位已下载的文件。"""
-        with self._lock, self.queue.lock:
+        with self._lock:
+            self._refresh_shared_drive()
             row = self.store.repositories.history.get_record(str(payload.get("record_id") or ""))
             if not self._enabled or not row or not self.queue.owns(row) or row["status"] != "completed":
                 return {"success": False, "message": "请选择当前 115 账号已完成的离线任务"}
@@ -296,7 +329,8 @@ class CloudSubscribe(_PluginBase):
 
     def clean_history(self, payload: dict):
         """清理当前账号已整理任务留下的空目录。"""
-        with self._lock, self.queue.lock:
+        with self._lock:
+            self._refresh_shared_drive()
             row = self.queue.history.get_record(str(payload.get("record_id") or ""))
             if not self._enabled or not row or not self.queue.owns(row) or not self._needs_cleanup(row):
                 return {"success": False, "message": "请选择当前账号已整理且待清理的任务"}
@@ -304,6 +338,7 @@ class CloudSubscribe(_PluginBase):
 
     def retry(self, payload: dict):
         with self._lock:
+            self._refresh_shared_drive()
             row = self.store.repositories.history.get_record(str(payload.get("record_id") or ""))
             if not self._enabled or not row or not self.queue.owns(row):
                 return {"success": False, "message": "此记录不可重试"}
@@ -320,10 +355,12 @@ class CloudSubscribe(_PluginBase):
             return self.queue.submit(row["url"], retry=True)
 
     def directories(self, path: str = "/"):
-        try:
-            return {"success": True, "data": self.drive.list_directories(path)}
-        except RuntimeError as exc:
-            return {"success": False, "message": str(exc)}
+        with self._lock:
+            self._refresh_shared_drive()
+            try:
+                return {"success": True, "data": self.drive.list_directories(path)}
+            except RuntimeError as exc:
+                return {"success": False, "message": str(exc)}
 
     def redownload(self, payload: dict) -> dict:
         """
@@ -336,6 +373,7 @@ class CloudSubscribe(_PluginBase):
         with self._lock:
             if not self._enabled:
                 return {"success": False, "message": "请先启用插件"}
+            self._refresh_shared_drive()
             return self.queue.redownload(str(payload.get("record_id") or ""))
 
     def qr_start(self):

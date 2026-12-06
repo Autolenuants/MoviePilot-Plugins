@@ -12,12 +12,20 @@
     <v-card-text v-if="loaded" class="settings-fields">
       <section v-show="panel === 'drive'">
         <v-switch v-model="config.enabled" label="启用插件" color="primary" />
-        <v-text-field v-model="config.cookies" label="115 Cookie" type="password" autocomplete="off" />
-        <v-btn variant="outlined" :disabled="busy" @click="startQr">扫码登录</v-btn>
-        <div v-if="qr" class="my-3">
-          <img :src="qr.qrcode" alt="使用 115 客户端扫描登录" width="180" />
-          <v-btn :disabled="busy" @click="checkQr">检查扫码状态</v-btn>
-        </div>
+        <v-switch
+          v-model="config.reuse_strmhelper_cookie"
+          label="复用 115 网盘 STRM 助手的 Cookie"
+          hint="开启后，请在 STRM 助手中登录或更新 Cookie"
+          persistent-hint
+          color="primary" />
+        <template v-if="!config.reuse_strmhelper_cookie">
+          <v-text-field v-model="config.cookies" label="115 Cookie" type="password" autocomplete="off" />
+          <v-btn variant="outlined" :disabled="busy" @click="startQr">扫码登录</v-btn>
+          <div v-if="qr" class="my-3">
+            <img :src="qr.qrcode" alt="使用 115 客户端扫描登录" width="180" />
+            <v-btn :disabled="busy" @click="checkQr">检查扫码状态</v-btn>
+          </div>
+        </template>
         <v-switch v-model="config.organize_after_transfer" label="离线完成后整理到媒体库" color="primary" />
         <v-select v-model="profile" label="目录类型" :items="profileItems" />
         <v-text-field
