@@ -1,5 +1,5 @@
 import base64
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from offline_fixture import PluginCase, magnet
 
@@ -10,7 +10,7 @@ class OfflineEndpoints(PluginCase):
         self.assertEqual(set(routes), {"/config/load", "/config/save", "/qrcode", "/qrcode/check",
                                        "/cloud/directories", "/sync/start", "/resource/search_resources",
                                        "/sync/manual", "/offline", "/offline/refresh", "/history/retry", "/history/organize",
-                                       "/history/clean"})
+                                       "/history/clean", "/history/redownload"})
         self.assertTrue(all(r["auth"] == "bear" for r in routes.values()))
         for name in ("/search/unlock", "/search/preview", "/strm/port_check", "/checkin/{provider}",
                      "/webhook/emby", "/sync/manual/resolve", "/history/upgrade", "/history/play/{item_id}"):
@@ -20,6 +20,62 @@ class OfflineEndpoints(PluginCase):
         self.assertEqual([job.id for job in self.plugin._scheduler.get_jobs()].count("offline"), 1)
         for removed in ("share_transfer", "checkin", "upload_file", "move_file", "delete_file"):
             self.assertFalse(hasattr(self.plugin.drive, removed), removed)
+
+    def test_redownload_replaces_only_matching_task_and_resets_organization(self):
+        queue = self.plugin.queue
+        target = {"identity": [3, "电视剧", "themoviedb:123", 1], "episodes": [1]}
+        queue.submit(magnet("A"), "Example", target)
+        self.drive.add_offline_download.reset_mock()
+        row = queue.history.list_all()[0]
+        row.update(status="completed", completed_task={"file_id": "42"},
+                   organize={"root": "/Library", "state": "done", "actions": [], "cleaned": True})
+        row["targets"][0]["applied"] = True
+        queue.history.put_record(row)
+        record_id = row["record_id"]
+        self.assertTrue(self.plugin.history()["data"][0]["can_redownload"])
+
+        remote = {"id": "A" * 40, "state": "completed", "file_id": "42", "parent_id": "9"}
+        self.drive.get_offline_task_list_snapshot.return_value = {"refresh_ok": True, "tasks": [remote]}
+        self.drive.get_pid_by_path.return_value = "8"
+        self.assertFalse(self.plugin.redownload({"record_id": record_id})["success"])
+        self.drive.remove_offline_task_record.assert_not_called()
+        self.drive.add_offline_download.assert_not_called()
+
+        self.drive.get_pid_by_path.return_value = "9"
+        self.assertTrue(self.plugin.redownload({"record_id": record_id})["success"])
+        self.assertFalse(self.plugin.redownload({"record_id": record_id})["success"])
+        self.drive.remove_offline_task_record.assert_called_once_with("A" * 40)
+        self.drive.add_offline_download.assert_called_once_with(magnet("A"), row["save_path"])
+        updated = queue.history.get_record(record_id)
+        self.assertEqual(updated["status"], "queued")
+        self.assertEqual(updated["organize"], {"root": "/Library", "state": "waiting"})
+        self.assertEqual(updated["targets"], [target])
+        self.assertNotIn("completed_task", updated)
+
+    def test_redownload_rejected_by_115_can_be_retried(self):
+        queue = self.plugin.queue
+        target = {"identity": [3, "电视剧", "themoviedb:123", 1], "episodes": [1]}
+        queue.submit(magnet("A"), "Example", target)
+        row = queue.history.list_all()[0]
+        row["status"] = "completed"
+        queue.history.put_record(row)
+        payload = {"record_id": row["record_id"]}
+        self.drive.add_offline_download.side_effect = [False, True]
+
+        self.assertFalse(self.plugin.redownload(payload)["success"])
+        self.assertTrue(self.plugin.history()["data"][0]["retryable"])
+        self.assertTrue(self.plugin.retry(payload)["success"])
+        self.assertEqual(queue.history.get_record(row["record_id"])["status"], "queued")
+        self.drive.remove_offline_task_record.assert_not_called()
+
+    def test_remove_offline_task_preserves_files(self):
+        client = self.plugin.drive
+        client.client = MagicMock()
+        client._rate_limited_call = lambda func, *args, **kwargs: func(*args, **kwargs)
+        offline = self.mod("drive.p115.offline")
+        with patch.object(offline, "check_response", create=True):
+            client.remove_offline_task_record("A" * 40)
+        self.assertEqual(client.client.clouddownload_task_del.call_args.args[0], {"hash[0]": "a" * 40, "flag": 0})
 
     def test_batch_sends_only_distinct_valid_urls_and_returns_partial_failure(self):
         client = self.plugin.drive

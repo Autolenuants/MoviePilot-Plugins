@@ -179,6 +179,26 @@ class OfflineDownloadService(OwnerDelegator):
         logger.info(f"115 离线任务已重启：{normalized_hash.upper()}")
         return True
 
+    def remove_offline_task_record(self, task_id: str) -> None:
+        """
+        移除单条 115 离线任务记录并保留网盘文件
+
+        :param task_id (str): 离线任务的磁力哈希
+        """
+        digest = task_id.upper()
+        if not re.fullmatch(r"[0-9A-F]{40}", digest):
+            raise ValueError("无效的离线任务哈希")
+        response = self._rate_limited_call(
+            self.client.clouddownload_task_del,
+            {"hash[0]": digest.lower(), "flag": 0},
+            **self._ios_request_kwargs(app=False),
+        )
+        check_response(response)
+        with self._offline_task_lock:
+            self._offline_task_cache = [task for task in self._offline_task_cache if task["id"] != digest]
+            self._offline_task_status.pop(digest, None)
+            self._offline_task_cache_revision += 1
+
     def add_offline_download(self, offline_url: str, save_path: str, target_name: str = None) -> bool:
         """将 磁力 资源提交到 115 离线下载。"""
         success_hashes, _ = self.add_offline_downloads_batch(

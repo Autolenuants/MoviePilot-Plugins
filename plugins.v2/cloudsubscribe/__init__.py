@@ -250,6 +250,7 @@ class CloudSubscribe(_PluginBase):
                      "can_clean": self._enabled and self.queue.owns(r) and self._needs_cleanup(r),
                      "organization": (r.get("organize") or {}).get("message"),
                      "retry_organize": self.queue.owns(r) and (r.get("organize") or {}).get("state") == "error",
+                     "can_redownload": self._enabled and self.queue.can_redownload(r),
                      "retryable": self.queue.owns(r) and r["status"] in ("failed", "submitting")}
                     for r in rows]
             return {"success": True, "data": sorted(data, key=lambda r: str(r["time"] or ""), reverse=True)}
@@ -324,6 +325,19 @@ class CloudSubscribe(_PluginBase):
         except RuntimeError as exc:
             return {"success": False, "message": str(exc)}
 
+    def redownload(self, payload: dict) -> dict:
+        """
+        重新提交当前账号已完成的订阅离线任务
+
+        :param payload (dict): 包含 record_id 的请求数据
+
+        :return dict: 重新提交结果
+        """
+        with self._lock:
+            if not self._enabled:
+                return {"success": False, "message": "请先启用插件"}
+            return self.queue.redownload(str(payload.get("record_id") or ""))
+
     def qr_start(self):
         return {"success": True, "data": self.drive.create_qrcode_login()}
 
@@ -341,6 +355,7 @@ class CloudSubscribe(_PluginBase):
             ("/resource/search_resources", "POST", self.search_resources), ("/sync/manual", "POST", self.submit),
             ("/offline", "GET", self.history), ("/offline/refresh", "POST", self.refresh),
             ("/history/clean", "POST", self.clean_history),
+            ("/history/redownload", "POST", self.redownload),
             ("/history/retry", "POST", self.retry), ("/history/organize", "POST", self.organize_history),
         ]
         return [{"path": path, "methods": [method], "endpoint": endpoint, "auth": "bear",
