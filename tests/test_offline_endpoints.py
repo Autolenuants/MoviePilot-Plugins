@@ -68,11 +68,40 @@ class OfflineEndpoints(PluginCase):
         self.assertEqual(queue.history.get_record(row["record_id"])["status"], "queued")
         self.drive.remove_offline_task_record.assert_not_called()
 
+    def test_redownload_legacy_task_uses_current_finished_organization_root(self) -> None:
+        """
+        旧任务可使用当前完结整理目录，并沿用原下载目录
+        """
+        self.assertTrue(self.plugin.save_settings({"profiles": {"finished": {"p115_media_path": "/Library/完结"}}})["success"])
+        queue = self.plugin.queue
+        queue.drive = self.drive
+        target = {"identity": [3, "电视剧", "themoviedb:123", 2], "episodes": [1]}
+        queue.submit(magnet("A"), "Example", target, destination=("/Original", "/OldLibrary"))
+        row = queue.history.list_all()[0]
+        row.pop("profile")
+        row.update(status="completed", organize={"root": "/OldLibrary", "state": "done", "actions": ["old"]})
+        queue.history.put_record(row)
+        self.drive.add_offline_download.reset_mock()
+        payload = {"record_id": row["record_id"]}
+        self.assertFalse(self.plugin.redownload({**payload, "organize_profile": "wrong"})["success"])
+        self.assertFalse(self.plugin.redownload({**payload, "organize_profile": "movie"})["success"])
+        self.drive.add_offline_download.assert_not_called()
+        self.assertEqual(queue.history.get_record(row["record_id"]), row)
+
+        self.assertEqual(self.plugin.history()["organize_paths"]["finished"], "/Library/完结")
+        self.assertTrue(self.plugin.redownload({**payload, "organize_profile": "finished"})["success"])
+        self.drive.add_offline_download.assert_called_once_with(magnet("A"), "/Original")
+        updated = queue.history.get_record(row["record_id"])
+        self.assertEqual(updated["organize"], {"root": "/Library/完结", "state": "waiting"})
+        self.assertEqual(updated["targets"], [target])
+
     def test_research_completed_subscription_and_submit_only_matched_alternative(self):
+        self.assertTrue(self.plugin.save_settings({"profiles": {"finished": {"p115_media_path": "/Library/完结"}}})["success"])
         self.oper.get.return_value = None
         target = {"identity": [3, "电视剧", "themoviedb:123", 1], "episodes": [3],
                   "media": {"title": "Example Show", "type": "电视剧", "season": 1}}
         queue = self.plugin.queue
+        queue.drive = self.drive
         queue.submit(magnet("A"), "Original", target, destination=("/Original", "/Library"))
         row = queue.history.list_all()[0]
         row["status"] = "completed"
@@ -89,12 +118,14 @@ class OfflineEndpoints(PluginCase):
         for url in (magnet("A"), magnet("C"), magnet("D")):
             self.assertFalse(self.plugin.research_history({**payload, "target_index": 0, "url": url})["success"])
 
-        self.assertTrue(self.plugin.research_history({**payload, "target_index": 0, "url": magnet("B")})["success"])
+        selection = {**payload, "target_index": 0, "url": magnet("B")}
+        self.assertTrue(self.plugin.research_history({**selection, "organize_profile": "finished"})["success"])
+        self.assertFalse(self.plugin.research_history(selection)["success"])
         self.drive.add_offline_download.assert_called_once_with(magnet("B"), "/Original")
         self.drive.remove_offline_task_record.assert_not_called()
         self.assertEqual(queue.history.get_record(row["record_id"]), row)
         new = queue.history.get_record(f"115:{queue.account}:" + "B" * 40)
-        self.assertEqual(new["organize"]["root"], "/Library")
+        self.assertEqual(new["organize"]["root"], "/Library/完结")
         self.assertEqual(new["targets"][0]["episodes"], [3])
 
     def test_remove_offline_task_preserves_files(self):
