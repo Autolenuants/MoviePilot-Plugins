@@ -5,7 +5,7 @@
       <v-btn variant="outlined" :disabled="busy" @click="load(true)">刷新状态</v-btn>
       <v-btn color="primary" :disabled="busy" @click="sync">检查订阅</v-btn>
     </v-card-actions>
-    <v-alert v-if="message && !researchTask && !redownloadTask" :type="error ? 'error' : 'info'">{{ message }}</v-alert>
+    <v-alert v-if="message && !researchTask && !redownloadTask && !deleteTask" :type="error ? 'error' : 'info'">{{ message }}</v-alert>
     <v-progress-linear v-if="busy" indeterminate />
     <v-list lines="two" class="mx-3 mb-3 border rounded-lg" v-if="rows.length">
       <v-list-item
@@ -59,12 +59,27 @@
         </v-card-actions>
       </v-card>
     </v-dialog>
+    <v-dialog :model-value="Boolean(deleteTask)" max-width="480" @update:model-value="closeDelete">
+      <v-card title="删除下载记录">
+        <v-card-text>
+          <p class="mb-3">{{ deleteTask?.title }}</p>
+          <p>仅删除插件里的这条记录。115 上的任务和文件会保留。</p>
+          <v-alert v-if="message" class="mt-3" :type="error ? 'error' : 'info'">{{ message }}</v-alert>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn :disabled="busy" @click="closeDelete(false)">取消</v-btn>
+          <v-btn color="error" :loading="busy" @click="deleteHistory">删除记录</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
     <v-dialog :model-value="Boolean(researchTask)" max-width="660" @update:model-value="closeResearch">
       <v-card title="重新搜寻">
         <v-card-text>
           <p class="text-body-2 mb-3">{{ researchTask?.title }}</p>
           <v-progress-linear v-if="busy" indeterminate />
           <v-alert v-if="message" :type="error ? 'error' : 'info'">{{ message }}</v-alert>
+          <p v-if="researchSources.length" class="text-body-2 mb-3">搜索渠道 · {{ researchSources.join('、') }}</p>
           <v-select
             v-if="alternatives.length"
             v-model="organizeProfile"
@@ -88,9 +103,11 @@
               </template>
             </v-list-item>
           </v-list>
-          <p v-else-if="!busy && !error">没有找到匹配的其他资源。</p>
+          <p v-else-if="!busy && !error">没有找到覆盖原集数的其他资源，可用「重新下载」提交原磁力。</p>
         </v-card-text>
         <v-card-actions>
+          <v-btn v-if="researchSources.length < 3 && !researchExtra" :disabled="busy"
+            @click="research(researchTask, true)">搜索全部渠道</v-btn>
           <v-spacer />
           <v-btn variant="text" :disabled="busy" @click="closeResearch(false)">关闭</v-btn>
         </v-card-actions>
@@ -109,7 +126,10 @@ const { api, busy, message, error, run } = usePlugin(props)
 const rows = ref([])
 const researchTask = ref(null)
 const redownloadTask = ref(null)
+const deleteTask = ref(null)
 const alternatives = ref([])
+const researchSources = ref([])
+const researchExtra = ref(false)
 const organizePaths = ref({})
 const organizeProfile = ref("original")
 const organizeOptions = computed(() => [
@@ -131,6 +151,10 @@ function selectAction(row, action) {
     redownloadTask.value = row
   } else if (action === "research") {
     research(row)
+  } else if (action === "delete") {
+    message.value = ""
+    error.value = false
+    deleteTask.value = row
   } else {
     historyAction(row, action)
   }
@@ -144,6 +168,7 @@ function rowActions(row) {
     row.retryable && !row.retry_organize && { key: "retry", label: "重试", icon: "mdi-refresh" },
     row.can_redownload && { key: "redownload", label: "重新下载", icon: "mdi-download-outline" },
     row.can_research && { key: "research", label: "重新搜寻", icon: "mdi-magnify" },
+    row.can_delete && { key: "delete", label: "删除记录", icon: "mdi-delete-outline" },
   ].filter(Boolean)
 }
 const stats = computed(() => [
@@ -218,11 +243,27 @@ async function redownload() {
     message.value = result.message
   }
 }
-async function research(row) {
+function closeDelete(open) {
+  if (!open && !busy.value) deleteTask.value = null
+}
+async function deleteHistory() {
+  const result = await run(() => api.post("history/delete", { record_id: deleteTask.value.record_id }))
+  if (result) {
+    closeDelete(false)
+    await load()
+    message.value = result.message
+  }
+}
+async function research(row, includeExtra = false) {
   alternatives.value = []
+  researchSources.value = []
+  researchExtra.value = includeExtra
   researchTask.value = row
-  const result = await run(() => api.post("history/research", { record_id: row.record_id }))
-  if (result) alternatives.value = result.data
+  const result = await run(() => api.post("history/research", { record_id: row.record_id, include_extra: includeExtra }))
+  if (result) {
+    alternatives.value = result.data
+    researchSources.value = result.sources
+  }
 }
 function closeResearch(open) {
   if (open || busy.value) return
@@ -236,6 +277,7 @@ async function downloadAlternative(row) {
       record_id: researchTask.value.record_id,
       target_index: row.target_index,
       url: row.url,
+      include_extra: researchExtra.value,
       organize_profile: organizeProfile.value === "original" ? null : organizeProfile.value,
     }),
   )
@@ -248,7 +290,7 @@ async function downloadAlternative(row) {
 onMounted(() => {
   load()
   timer = setInterval(() => {
-    if (!researchTask.value && !redownloadTask.value) load()
+    if (!researchTask.value && !redownloadTask.value && !deleteTask.value) load()
   }, 60000)
 })
 onUnmounted(() => clearInterval(timer))

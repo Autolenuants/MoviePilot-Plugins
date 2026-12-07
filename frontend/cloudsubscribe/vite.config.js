@@ -22,6 +22,7 @@ export default defineConfig({
                 "./Dashboard": "./src/components/Dashboard.vue",
                 "./AppPage": "./src/components/AppPage.vue",
                 "./AppPageResource": "./src/components/AppPageResource.vue",
+                "./AppPageSubscriptions": "./src/components/AppPageSubscriptions.vue",
             },
             shared: {
                 vue: {requiredVersion: false, generate: false},
