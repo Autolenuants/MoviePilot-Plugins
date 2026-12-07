@@ -3,8 +3,9 @@
 import hashlib
 import re
 from threading import RLock
-from typing import Optional
+from typing import Any, Optional
 
+from app.chain.media import MediaChain
 from app.core.config import settings
 from app.core.context import MediaInfo
 from app.core.event import Event, eventmanager
@@ -15,13 +16,21 @@ from app.schemas.types import ChainEventType, EventType, MediaType
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+try:
+    from app.api.dependencies.auth import get_current_active_user
+except ImportError:
+    get_current_active_user = None
+
 from . import subscribe as _subscribe_providers  # 导入时注册榜单
 from .core.config import DEFAULTS, clean_config, profile_settings, validate_config
+from .core.media import is_actionable_subscribe, normalize_media_source, recognize_media
 from .core.offline import OfflineQueue
 from .core.search import SearchQuery
 from .core.storage import CloudSubscribeDataStore
 from .core.subscribe import AutoSubscribeService
-from .core.subscription_sync import SubscriptionSync, subscription_media, target_identity
+from .core.subscription_sync import (
+    SubscriptionSync, season_profile, subscription_episodes, subscription_media, target_identity, target_media,
+)
 from .core.takeover import intercept_subscription
 from .drive.p115 import P115ClientManager
 from .search.btih import magnet_hash
@@ -34,7 +43,7 @@ class CloudSubscribe(_PluginBase):
     plugin_name = "115动漫离线助手"
     plugin_desc = "按动漫发布组偏好补全订阅，将磁力离线到 115 指定目录。"
     plugin_icon = "https://raw.githubusercontent.com/odomu/MoviePilot-Plugins/main/icons/cloud.png"
-    plugin_version = "2.0.18"
+    plugin_version = "2.0.19"
     plugin_author = "Autolenuants"
     author_url = "https://github.com/Autolenuants"
     plugin_config_prefix = "cloudsubscribe_"
@@ -188,10 +197,14 @@ class CloudSubscribe(_PluginBase):
     def get_sidebar_nav(self):
         if not self._enabled or not self._applied_config["show_sidebar_nav"]:
             return []
+        entries = [
+            ("main", "115 离线任务", "mdi-cloud-download-outline", "subscribe"),
+            ("resource", "动漫磁力搜索", "mdi-magnify", "discovery"),
+        ]
+        if get_current_active_user is not None:
+            entries.append(("subscriptions", "动漫订阅搜索", "mdi-magnify", "subscribe"))
         return [{"nav_key": key, "title": title, "icon": icon, "section": section, "permission": section}
-                for key, title, icon, section in [
-                    ("main", "115 离线任务", "mdi-cloud-download-outline", "subscribe"),
-                    ("resource", "动漫磁力搜索", "mdi-magnify", "discovery")]]
+                for key, title, icon, section in entries]
 
     def get_agent_tools(self):
         if self._enabled and self._applied_config["agent_enabled"]:
@@ -285,8 +298,9 @@ class CloudSubscribe(_PluginBase):
                      "organization": (r.get("organize") or {}).get("message"),
                      "retry_organize": self.queue.owns(r) and (r.get("organize") or {}).get("state") == "error",
                      "can_research": self._enabled and self.queue.can_redownload(r)
-                     and any((target.get("media") or {}).get("title") for target in r["targets"]),
+                     and any(self._can_search_target(target) for target in r["targets"]),
                      "can_redownload": self._enabled and self.queue.can_redownload(r),
+                     "can_delete": self._can_delete_history(r),
                      "retryable": self.queue.owns(r) and r["status"] in ("failed", "submitting")}
                     for r in rows]
             paths = {
@@ -295,6 +309,29 @@ class CloudSubscribe(_PluginBase):
             }
             return {"success": True, "data": sorted(data, key=lambda r: str(r["time"] or ""), reverse=True),
                     "organize_paths": paths}
+
+    def _can_delete_history(self, row: dict) -> bool:
+        return self._enabled and self.queue.owns(row) and row.get("status") in ("completed", "failed")
+
+    def delete_history(self, payload: dict) -> dict:
+        """
+        删除当前账号的一条已结束的本地离线记录
+
+        :param payload (dict): 包含记录 ID 的请求数据
+
+        :return dict: 删除结果
+        """
+        with self._lock:
+            if not self._enabled:
+                return {"success": False, "message": "请先启用插件"}
+            self._refresh_shared_drive()
+            with self.queue.lock:
+                record_id = str(payload.get("record_id") or "")
+                row = self.queue.history.get_record(record_id)
+                if not row or not self._can_delete_history(row):
+                    return {"success": False, "message": "请选择当前 115 账号已完成或失败的记录"}
+                self.queue.history.delete_record(record_id)
+            return {"success": True, "message": "已删除本地下载记录"}
 
     def refresh(self):
         with self._lock:
@@ -404,6 +441,42 @@ class CloudSubscribe(_PluginBase):
                 return {"success": False, "message": str(exc)}
             return self.queue.redownload(record_id, organize_root=root)
 
+    @staticmethod
+    def _can_search_target(target: dict) -> bool:
+        identity = target.get("identity") or []
+        snapshot = target.get("media") or {}
+        if len(identity) != 4 or not target.get("episodes"):
+            return False
+        source, _, media_id = str(identity[2]).partition(":")
+        return bool(snapshot.get("title") or (source and media_id))
+
+    def _history_search_context(self, target: dict, saved_profile: Optional[str], oper: Any):
+        identity = target["identity"]
+        snapshot = target.get("media") or {}
+        try:
+            kind = MediaType(identity[1])
+            season = None if kind == MediaType.MOVIE else int(identity[3])
+        except (TypeError, ValueError):
+            return None
+        sub = oper.get(identity[0])
+        if not sub or target_identity(sub) != list(identity):
+            matches = [item for item in oper.list("N,R") or []
+                       if target_identity(item)[1:] == list(identity[1:])]
+            sub = matches[0] if len(matches) == 1 else None
+        source, _, media_id = str(identity[2]).partition(":")
+        source = normalize_media_source(source)
+        if sub is not None:
+            media = subscription_media(sub)
+        else:
+            media = recognize_media(MediaChain(), mtype=kind, media_source=source, media_id=media_id) if source else None
+            if not isinstance(getattr(media, "title", None), str) or not media.title:
+                if not snapshot.get("title"):
+                    return None
+                media = MediaInfo(title=snapshot["title"], type=kind, year=snapshot.get("year"))
+        profile = (season_profile(media, sub, self._applied_config, season=season)
+                   if sub is not None or not saved_profile or kind == MediaType.MOVIE else saved_profile)
+        return media, kind, season, sub, profile, source, media_id
+
     def research_history(self, payload: dict) -> dict:
         """
         按历史订阅的作品和季集查找其他磁力，并在用户选中后提交
@@ -427,30 +500,30 @@ class CloudSubscribe(_PluginBase):
                 return {"success": False, "message": str(exc)}
             original = magnet_hash(row["url"])
             results = []
+            sources = set()
+            searched = False
+            include_extra = payload.get("include_extra") is True
+            oper = SubscribeOper()
             for index, target in enumerate(row["targets"]):
                 if selection is not None and index != payload.get("target_index"):
                     continue
-                media = target.get("media") or {}
-                title = media.get("title")
                 episodes = positive_ints(target.get("episodes") or [])
-                if not title or not episodes:
+                if not self._can_search_target(target) or not episodes:
                     continue
-                if media.get("type") not in (MediaType.TV.value, MediaType.MOVIE.value):
+                context = self._history_search_context(target, row.get("profile"), oper)
+                if context is None:
                     continue
-                kind = MediaType(media["type"])
+                media, kind, season, sub, profile, source, media_id = context
                 movie = kind == MediaType.MOVIE
-                profile = row.get("profile") or ("movie" if movie else "airing")
                 requested = tuple(sorted(episodes)) if not movie else ()
-                identity = target["identity"]
-                sub = SubscribeOper().get(identity[0])
-                media_info = (subscription_media(sub) if sub and target_identity(sub) == identity else
-                              MediaInfo(title=title, type=kind, year=media.get("year")))
+                expected = subscription_episodes(media, sub, season) if profile == "finished" else set()
                 query = SearchQuery(
-                    media_info,
-                    kind, media.get("season"), requested, profile=profile,
-                    season_episodes=requested if profile == "finished" else (),
+                    media, kind, season, requested, subscribe=sub, profile=profile,
+                    season_episodes=tuple(sorted(expected or episodes)) if profile == "finished" else (),
                 )
-                for candidate in self.sync.search(query):
+                searched = True
+                sources.update(self.sync.source_order(profile, include_extra))
+                for candidate in self.sync.search(query, include_extra=include_extra):
                     if magnet_hash(candidate["url"]) == original:
                         continue
                     covered = episodes if movie else episodes & positive_ints(candidate.get("episodes") or [])
@@ -459,9 +532,13 @@ class CloudSubscribe(_PluginBase):
                     if selection is not None:
                         if magnet_hash(selection) != magnet_hash(candidate["url"]):
                             continue
+                        media_snapshot = target_media(media, season, sub, source, media_id)
                         replacement = {
                             **target, "episodes": sorted(covered), "applied": False,
                             "release_group": candidate.get("fansub_identity"),
+                            "identity": target_identity(sub) if sub is not None else target["identity"],
+                            "media": {**(target.get("media") or {}),
+                                      **{key: value for key, value in media_snapshot.items() if value is not None}},
                         }
                         return self.queue.submit(
                             candidate["url"], candidate["title"], replacement,
@@ -471,7 +548,57 @@ class CloudSubscribe(_PluginBase):
                     results.append({**candidate, "target_index": index, "matched_episodes": sorted(covered) if not movie else []})
             if selection is not None:
                 return {"success": False, "message": "该资源已不在候选中，请重新搜寻"}
-            return {"success": True, "data": results}
+            if not searched:
+                return {"success": False, "message": "无法恢复此记录对应的作品或季号"}
+            return {"success": True, "data": results, "sources": sorted(sources)}
+
+    def search_subscription(self, payload: dict, current_user: Any) -> dict:
+        """
+        为当前用户可见的订阅搜索资源，或提交选中的磁力
+
+        :param payload (dict): 订阅 ID、渠道范围及可选磁力
+        :param current_user (Any): MoviePilot 已认证的用户
+
+        :return dict: 搜索候选或离线提交结果
+        """
+        with self._lock:
+            if not self._enabled:
+                return {"success": False, "message": "请先启用插件"}
+            sid = payload.get("subscribe_id")
+            if type(sid) is not int or sid <= 0:
+                return {"success": False, "message": "请选择要搜索的订阅"}
+            sub = SubscribeOper().get(sid)
+            if not sub or not (current_user.is_superuser or sub.username == current_user.name):
+                return {"success": False, "message": "该订阅已结束、已移除或当前账号无权访问"}
+            if not is_actionable_subscribe(sub) or sub.type not in (MediaType.TV.value, MediaType.MOVIE.value):
+                return {"success": False, "message": "请选择有效的电影或剧集订阅"}
+            media = subscription_media(sub)
+            movie = media.type == MediaType.MOVIE
+            season = None if movie else int(sub.season if sub.season is not None else 1)
+            profile = season_profile(media, sub, self._applied_config)
+            expected = subscription_episodes(media, sub, season) if not movie else set()
+            query = SearchQuery(media, media.type, season, tuple(sorted(expected)), subscribe=sub,
+                                profile=profile, season_episodes=tuple(sorted(expected)) if profile == "finished" else ())
+            include_extra = payload.get("include_extra") is True
+            rows = self.sync.search(query, include_extra=include_extra)
+            candidates = []
+            selection = payload.get("url")
+            for row in rows:
+                covered = {1} if movie else positive_ints(row.get("episodes") or [])
+                if expected:
+                    covered &= expected
+                if not covered:
+                    continue
+                candidates.append({**row, "matched_episodes": sorted(covered) if not movie else []})
+                if selection and magnet_hash(selection) == magnet_hash(row["url"]):
+                    self._refresh_shared_drive()
+                    target = {"identity": target_identity(sub), "media": target_media(media, season, sub),
+                              "episodes": sorted(covered), "release_group": row.get("fansub_identity")}
+                    return self.queue.submit(row["url"], row["title"], target, channel=row.get("source") or "",
+                                             profile=profile)
+            if selection:
+                return {"success": False, "message": "该资源已不在候选中，请重新搜索"}
+            return {"success": True, "data": candidates, "sources": self.sync.source_order(profile, include_extra)}
 
     def qr_start(self):
         return {"success": True, "data": self.drive.create_qrcode_login()}
@@ -490,12 +617,22 @@ class CloudSubscribe(_PluginBase):
             ("/resource/search_resources", "POST", self.search_resources), ("/sync/manual", "POST", self.submit),
             ("/offline", "GET", self.history), ("/offline/refresh", "POST", self.refresh),
             ("/history/clean", "POST", self.clean_history),
+            ("/history/delete", "POST", self.delete_history),
             ("/history/research", "POST", self.research_history),
             ("/history/redownload", "POST", self.redownload),
             ("/history/retry", "POST", self.retry), ("/history/organize", "POST", self.organize_history),
         ]
-        return [{"path": path, "methods": [method], "endpoint": endpoint, "auth": "bear",
-                 "summary": endpoint.__name__} for path, method, endpoint in routes]
+        endpoints = [{"path": path, "methods": [method], "endpoint": endpoint, "auth": "bear",
+                      "summary": endpoint.__name__} for path, method, endpoint in routes]
+        if get_current_active_user is not None:
+            from fastapi import Depends
+
+            def search_subscription(payload: dict, current_user: Any = Depends(get_current_active_user)) -> dict:
+                return self.search_subscription(payload, current_user)
+
+            endpoints.append({"path": "/subscription/search", "methods": ["POST"], "endpoint": search_subscription,
+                              "auth": "bear", "summary": "搜索指定订阅的磁力资源"})
+        return endpoints
 
     def stop_service(self):
         with self._lock:

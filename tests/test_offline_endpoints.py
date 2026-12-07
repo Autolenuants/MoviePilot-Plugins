@@ -1,4 +1,5 @@
 import base64
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from offline_fixture import PluginCase, magnet, release
@@ -10,7 +11,7 @@ class OfflineEndpoints(PluginCase):
         self.assertEqual(set(routes), {"/config/load", "/config/save", "/qrcode", "/qrcode/check",
                                        "/cloud/directories", "/sync/start", "/resource/search_resources",
                                        "/sync/manual", "/offline", "/offline/refresh", "/history/retry", "/history/organize",
-                                       "/history/clean", "/history/redownload", "/history/research"})
+                                       "/history/clean", "/history/redownload", "/history/research", "/history/delete"})
         self.assertTrue(all(r["auth"] == "bear" for r in routes.values()))
         for name in ("/search/unlock", "/search/preview", "/strm/port_check", "/checkin/{provider}",
                      "/webhook/emby", "/sync/manual/resolve", "/history/upgrade", "/history/play/{item_id}"):
@@ -127,6 +128,82 @@ class OfflineEndpoints(PluginCase):
         new = queue.history.get_record(f"115:{queue.account}:" + "B" * 40)
         self.assertEqual(new["organize"]["root"], "/Library/完结")
         self.assertEqual(new["targets"][0]["episodes"], [3])
+
+    def test_history_search_restores_legacy_season_and_ignores_reused_id(self):
+        queue = self.plugin.queue
+        old_target = {"identity": [3, "电视剧", "themoviedb:123", 2], "episodes": [2]}
+        queue.submit(magnet("A"), "Original", old_target)
+        row = queue.history.list_all()[0]
+        row.update(profile=None, status="completed")
+        queue.history.put_record(row)
+        self.oper.get.return_value = SimpleNamespace(id=3, tmdbid=123, type="电视剧", season=1)
+        current = SimpleNamespace(id=6, tmdbid=123, type="电视剧", season=2, name="Example", total_episode=4)
+        self.oper.list.return_value = [self.oper.get.return_value, current]
+        media = SimpleNamespace(title="Example", type=self.module.MediaType.TV, status="Ended")
+        candidate = {"url": magnet("B"), "title": "Example S02 01-04", "episodes": [1, 2, 3, 4]}
+        payload = {"record_id": row["record_id"], "include_extra": True}
+        with patch.object(self.module, "subscription_media", return_value=media) as resolve, \
+                patch.object(self.plugin.sync, "search", return_value=[candidate]) as search:
+            self.assertTrue(self.plugin.history()["data"][0]["can_research"])
+            result = self.plugin.research_history(payload)
+            self.assertEqual(result["data"][0]["matched_episodes"], [2])
+            self.assertEqual(set(result["sources"]), {"mikan", "animegarden", "anibt"})
+            query = search.call_args.args[0]
+            self.assertIs(query.subscribe, current)
+            self.assertEqual((query.profile, query.season, query.season_episodes), ("finished", 2, (1, 2, 3, 4)))
+            self.assertTrue(search.call_args.kwargs["include_extra"])
+            resolve.assert_called_once_with(current)
+
+    def test_history_search_resolves_legacy_identity_without_live_subscription(self):
+        queue = self.plugin.queue
+        queue.submit(magnet("A"), "Original", {"identity": [3, "电视剧", "themoviedb:123", 2], "episodes": [2]})
+        row = queue.history.list_all()[0]
+        row.update(profile=None, status="completed")
+        queue.history.put_record(row)
+        self.oper.get.return_value = None
+        self.oper.list.return_value = []
+        media = SimpleNamespace(title="Example", type=self.module.MediaType.TV, status="Ended", seasons={2: [1, 2]})
+        with patch.object(self.module, "recognize_media", return_value=media) as recognize, \
+                patch.object(self.plugin.sync, "search", return_value=[]) as search:
+            self.assertTrue(self.plugin.research_history({"record_id": row["record_id"]})["success"])
+            self.assertEqual(recognize.call_args.kwargs["media_id"], "123")
+            self.assertEqual(search.call_args.args[0].profile, "finished")
+
+    def test_delete_only_selected_finished_record(self):
+        queue = self.plugin.queue
+        for letter in "ABC":
+            queue.submit(magnet(letter), letter)
+        rows = {row["title"]: row for row in queue.history.list_all()}
+        rows["A"]["status"] = "completed"
+        rows["C"].update(status="failed", account="other")
+        for row in rows.values():
+            queue.history.put_record(row)
+        for letter in "BC":
+            self.assertFalse(self.plugin.delete_history({"record_id": rows[letter]["record_id"]})["success"])
+        self.assertTrue(self.plugin.delete_history({"record_id": rows["A"]["record_id"]})["success"])
+        self.assertEqual({row["title"] for row in queue.history.list_all()}, {"B", "C"})
+        self.drive.remove_offline_task_record.assert_not_called()
+
+    def test_subscription_search_respects_owner_and_submits_matched_target(self):
+        self.oper.get.return_value = SimpleNamespace(
+            id=7, username="owner", state="R", name="Example", type="电视剧", tmdbid=123, season=1,
+            total_episode=4,
+        )
+        payload = {"subscribe_id": 7}
+        other = SimpleNamespace(name="other", is_superuser=False)
+        owner = SimpleNamespace(name="owner", is_superuser=False)
+        self.assertFalse(self.plugin.search_subscription(payload, other)["success"])
+        media = SimpleNamespace(title="Example", type=self.module.MediaType.TV)
+        candidate = {"url": magnet("B"), "title": "Episode 2", "episodes": [2]}
+        with patch.object(self.module, "subscription_media", return_value=media), \
+                patch.object(self.plugin.sync, "search", return_value=[candidate]) as search:
+            self.assertEqual(self.plugin.search_subscription(payload, owner)["data"][0]["matched_episodes"], [2])
+            self.assertIs(search.call_args.args[0].subscribe, self.oper.get.return_value)
+            self.assertFalse(self.plugin.search_subscription({**payload, "url": magnet("C")}, owner)["success"])
+            self.assertTrue(self.plugin.search_subscription({**payload, "url": magnet("B")}, owner)["success"])
+            target = self.plugin.queue.history.list_all()[0]["targets"][0]
+            self.assertEqual(target["identity"], [7, "电视剧", "themoviedb:123", 1])
+            self.assertEqual(target["episodes"], [2])
 
     def test_remove_offline_task_preserves_files(self):
         client = self.plugin.drive

@@ -189,6 +189,17 @@ class HistoryRepository(DbOper):
         return copy.deepcopy(row.payload) if row else None
 
     @db_update
+    def delete_record(self, record_id: str, db: Session = None) -> None:
+        """
+        删除指定 ID 的本地下载记录
+
+        :param record_id (str): 下载记录 ID
+        :param db (Session): 数据库会话
+        """
+        db.execute(delete(HistoryRecord).where(HistoryRecord.record_id == record_id))
+        self._invalidate_filter_options()
+
+    @db_update
     def put_record(self, record: Dict[str, Any], db: Session = None) -> None:
         """单条更新，不重写其他任务或旧版历史。"""
         item = self.normalize(record, 0)
