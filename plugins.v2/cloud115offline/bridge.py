@@ -56,6 +56,8 @@ _READ_ONLY_PATHS = {
 _PENDING_GRACE = 60
 # 暂停后延迟提交给 115 的等待时间：MoviePilot 会先暂停添加、选集，再恢复
 _DEFER_GRACE = 45
+# 提交失败后的重试间隔（秒）
+_SUBMIT_RETRY_INTERVAL = 300
 # 115 侧查不到任务时，按目录实际文件确认完成的冷却时间（秒）
 _FILE_CHECK_INTERVAL = 120
 
@@ -288,6 +290,18 @@ class QbBridge:
                     # 超时未收到 resume（例如 MoviePilot 中途重启）则兜底提交，避免任务悬空
                     if task.get("deferred") and now - int(task.get("added_on") or now) > _DEFER_GRACE:
                         self.submit(task["hash"])
+                        continue
+                    # 提交失败的任务不能永久卡死：
+                    # 历史误判（115 回「任务已存在」）直接按已提交处理，
+                    # 其余失败每 5 分钟重试一次，最多 3 次
+                    if task.get("state") == STATE_ERROR:
+                        if _is_duplicate_error(Exception(str(task.get("error") or ""))):
+                            self._mark_submitted(task, selection=False)
+                        elif int(task.get("submit_retry") or 0) < 3 \
+                                and now - int(task.get("updated_at") or 0) > _SUBMIT_RETRY_INTERVAL:
+                            self.store.mutate(task["hash"], persist=False,
+                                              submit_retry=int(task.get("submit_retry") or 0) + 1)
+                            self.submit(task["hash"])
                     continue
                 remote = by_hash.get(task["hash"])
                 if not remote and task.get("name"):
