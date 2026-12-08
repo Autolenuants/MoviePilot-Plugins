@@ -174,11 +174,12 @@ class QbBridge:
         folder = _task_folder_name(task)
         base_dir = _join_path(self.cloud_dir_path, sub_path) if sub_path else self.cloud_dir_path
         dir_id = self._dir_cid(base_dir)
-        if dir_id:
+        if dir_id and folder:
             save_arg, dir_arg = folder, dir_id
             content_path = _join_path(base_dir, folder)
         else:
-            # 分类目录解析不到（如 115 目录还没建好）时退回旧行为，不让任务提交失败
+            # 分类目录解析不到（如 115 目录还没建好）或拿不到可读种子名时退回旧行为，
+            # 不让任务提交失败，也不在 115 里建出 hash 命名的目录
             save_arg, dir_arg = sub_path, ""
             content_path = _join_path(task.get("save_path") or "", task.get("name") or "")
 
@@ -188,6 +189,10 @@ class QbBridge:
                 self._mark_submitted(task, selection=True, content_path=content_path)
                 return True
             except Exception as err:
+                if _is_duplicate_error(err):
+                    self._log(f"任务 {task.get('name')} 在 115 上已存在，按已提交处理")
+                    self._mark_submitted(task, selection=True, content_path=content_path)
+                    return True
                 errors.append(f"按选集提交失败：{err}")
                 self._log(f"任务 {task['name']} 按选集提交失败，改用磁力链整包提交：{err}", "warning")
 
@@ -197,6 +202,12 @@ class QbBridge:
             self._mark_submitted(task, selection=False, content_path=content_path)
             return True
         except Exception as err:
+            if _is_duplicate_error(err):
+                # 115 对同一 info_hash 只允许一条任务，重复提交会返回 10008；
+                # 这代表资源已经在云端了，属于成功而不是失败
+                self._log(f"任务 {task.get('name')} 在 115 上已存在，按已提交处理")
+                self._mark_submitted(task, selection=False, content_path=content_path)
+                return True
             errors.append(f"提交失败：{err}")
 
         message = "；".join(errors)
@@ -523,6 +534,24 @@ def _relative_sub_path(save_path: str, cloud_dir_path: str) -> str:
 
 
 _FOLDER_BAD_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+# MoviePilot 没有透传磁力 dn 时，任务名会退化成 info_hash
+_HASH_LIKE = re.compile(r"^[0-9a-fA-F]{32,40}$")
+# 115 对同一 info_hash 重复提交的返回特征（errcode 10008）
+_DUPLICATE_HINTS = ("任务已存在", "10008", "重复的链接")
+
+
+def _is_duplicate_error(err: Exception) -> bool:
+    """
+    判断异常是否为 115 的「任务已存在」
+
+    115 同一 info_hash 只允许一条任务，重复提交返回 errcode 10008。
+    这代表资源已经在云端，对下载器而言属于成功
+
+    :param err (Exception): 提交时抛出的异常
+    :return bool: 是否为重复任务
+    """
+    text = str(err or "")
+    return any(hint in text for hint in _DUPLICATE_HINTS)
 
 
 def _task_folder_name(task: Dict[str, Any]) -> str:
@@ -535,14 +564,17 @@ def _task_folder_name(task: Dict[str, Any]) -> str:
     既贴合常见种子的结构，也让 content_path 恒定指向真实存在的目录
 
     :param task (Dict): 本地任务
-    :return str: 可用作 115 目录名的字符串
+    :return str: 可用作 115 目录名的字符串；拿不到可读种子名时返回空串，表示不做隔离
     """
-    name = str(task.get("name") or "").strip() or str(task.get("hash") or "")[:12]
+    name = str(task.get("name") or "").strip()
+    if not name or _HASH_LIKE.match(name):
+        # 名字就是 info_hash 时建目录没有意义，只会得到一堆 hash 目录
+        return ""
     name = _FOLDER_BAD_CHARS.sub("_", name).strip(". ")
     # 115 对过长的目录名不友好，保守截断
     if len(name) > 100:
         name = name[:100].strip(". ")
-    return name or str(task.get("hash") or "")[:12]
+    return name
 
 
 def _wanted_indexes(task: Dict[str, Any]) -> Optional[List[int]]:
