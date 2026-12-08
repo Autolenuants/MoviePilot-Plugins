@@ -32,6 +32,9 @@ _DEFAULT_PORT = 11580
 # 插件详情页最多展示的任务条数
 _PAGE_TASK_LIMIT = 12
 
+# 插件 ID（页面内按钮触发自身接口时用）
+_PLUGIN_ID = "Cloud115Offline"
+
 
 class Cloud115Offline(_PluginBase):
     """115 云下载下载器"""
@@ -43,7 +46,7 @@ class Cloud115Offline(_PluginBase):
     # 插件图标
     plugin_icon = "cloud115offline.svg"
     # 插件版本
-    plugin_version = "1.1.11"
+    plugin_version = "1.1.12"
     # 插件作者
     plugin_author = "Autolenuants"
     # 作者主页
@@ -352,6 +355,10 @@ class Cloud115Offline(_PluginBase):
              "summary": "立即同步", "description": "立即从 115 拉取一次任务状态"},
             {"path": "/test", "endpoint": self.api_test, "methods": ["POST"],
              "summary": "连通性自检", "description": "校验 Cookie 与云下载配额"},
+            {"path": "/tasks/delete", "endpoint": self.api_delete_task, "methods": ["POST"],
+             "summary": "删除任务", "description": "删除指定 115 云下载任务，默认保留已下载的文件"},
+            {"path": "/tasks/clear-completed", "endpoint": self.api_clear_completed, "methods": ["POST"],
+             "summary": "清理已完成任务", "description": "删除已完成任务记录以释放云下载配额，不删除文件"},
         ]
 
     async def api_status(self) -> Dict[str, Any]:
@@ -372,6 +379,57 @@ class Cloud115Offline(_PluginBase):
         result = self._run_check()
         self._last_check = result
         return {"success": bool(result.get("ok")), **result}
+
+    async def api_delete_task(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """删除单个任务：默认只删 115 的任务记录，保留已下载的文件"""
+        data = payload or {}
+        task_hash = str(data.get("hash") or "").strip()
+        delete_files = bool(data.get("delete_files"))
+        if not task_hash:
+            return {"success": False, "message": "缺少任务 hash"}
+        backend = self._backend
+        if not backend:
+            return {"success": False, "message": "115 客户端未就绪，请先启用插件并检查 Cookie"}
+        try:
+            backend.delete(task_hash, delete_files=delete_files)
+        except Exception as err:
+            logger.error(f"115云下载：删除任务 {task_hash} 失败 {err}")
+            return {"success": False, "message": f"删除失败：{err}"}
+        if self._store:
+            self._store.remove(task_hash)
+        logger.info(f"115云下载：已删除任务 {task_hash}（连带删除文件：{delete_files}）")
+        self._save_status()
+        return {
+            "success": True,
+            "message": "已删除任务与文件" if delete_files else "已删除任务（文件保留）",
+        }
+
+    async def api_clear_completed(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """清理已完成任务的记录，释放 115 云下载配额；不删除已下载的文件"""
+        backend, store = self._backend, self._store
+        if not backend or not store:
+            return {"success": False, "message": "115 客户端未就绪，请先启用插件并检查 Cookie"}
+        targets = [task for task in store.all() if _state_text(task.get("state")) == "已完成"]
+        if not targets:
+            return {"success": True, "message": "没有已完成的任务可清理", "cleared": 0, "failed": 0}
+        cleared, failed = 0, 0
+        for task in targets:
+            task_hash = str(task.get("hash") or "").strip()
+            if not task_hash:
+                continue
+            try:
+                backend.delete(task_hash, delete_files=False)
+                store.remove(task_hash)
+                cleared += 1
+            except Exception as err:
+                failed += 1
+                logger.debug(f"115云下载：清理任务 {task_hash} 失败 {err}")
+        self._save_status()
+        message = f"已清理 {cleared} 条已完成任务"
+        if failed:
+            message += f"，{failed} 条失败"
+        logger.info(f"115云下载：{message}")
+        return {"success": failed == 0, "message": message, "cleared": cleared, "failed": failed}
 
     def get_page(self) -> Optional[List[dict]]:
         """插件详情页：状态卡片 + 接入指引 + 任务列表"""
@@ -710,13 +768,38 @@ def _task_list(tasks: List[Dict[str, Any]]) -> dict:
         },
     }]
     title = f"下载任务（显示 {len(shown)} 条 / 共 {len(tasks)} 条）" if tasks else "下载任务"
+    head: List[dict] = [{
+        "component": "div",
+        "props": {"class": "text-body-2 text-medium-emphasis"},
+        "text": title,
+    }]
+    done = sum(1 for task in tasks if str(task.get("state") or "") == "已完成")
+    if done:
+        head.append({
+            "component": "VBtn",
+            "props": {
+                "size": "x-small",
+                "variant": "text",
+                "color": "warning",
+                "prepend-icon": "mdi-broom",
+                "text": f"清理已完成（{done}）",
+                "title": "删除 115 上已完成的任务记录以释放云下载配额，不会删除已下载的文件",
+            },
+            "events": {
+                "click": {
+                    "api": f"/plugin/{_PLUGIN_ID}/tasks/clear-completed",
+                    "method": "post",
+                    "params": {},
+                },
+            },
+        })
     return {
         "component": "VCard",
         "props": {"variant": "tonal"},
         "content": [{
             "component": "VCardTitle",
-            "props": {"class": "text-body-2 text-medium-emphasis"},
-            "text": title,
+            "props": {"class": "d-flex align-center justify-space-between ga-2 text-body-2 text-medium-emphasis"},
+            "content": head,
         }, {
             "component": "VCardText",
             "content": body,
@@ -749,7 +832,7 @@ def _task_row(task: Dict[str, Any]) -> dict:
         "props": {"align": "center"},
         "content": [{
             "component": "VCol",
-            "props": {"cols": 12, "md": 6},
+            "props": {"cols": 12, "md": 5},
             "content": head,
         }, {
             "component": "VCol",
@@ -777,6 +860,26 @@ def _task_row(task: Dict[str, Any]) -> dict:
                 "component": "div",
                 "props": {"class": "text-caption text-medium-emphasis"},
                 "text": f"{task.get('size') or '-'} · {task.get('updated') or '-'}",
+            }],
+        }, {
+            "component": "VCol",
+            "props": {"cols": 12, "md": 1, "class": "text-end"},
+            "content": [{
+                "component": "VBtn",
+                "props": {
+                    "size": "x-small",
+                    "variant": "text",
+                    "color": "error",
+                    "icon": "mdi-trash-can-outline",
+                    "title": "删除该任务（不删除 115 上已下载的文件）",
+                },
+                "events": {
+                    "click": {
+                        "api": f"/plugin/{_PLUGIN_ID}/tasks/delete",
+                        "method": "post",
+                        "params": {"hash": task.get("hash") or "", "delete_files": False},
+                    },
+                },
             }],
         }],
     }

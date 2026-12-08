@@ -108,6 +108,17 @@ MoviePilot 的「设置 → 目录」里可以为不同类型配置多套「下�
 任务列表用卡片行渲染而不是 Vuetify 的 `VDataTable`——部分 MoviePilot 版本里
 `VDataTable` 只渲染出分页脚注，表头与任务行完全空白，导致「一条任务都看不到」。
 
+### 删除任务
+
+每个任务行末尾有删除按钮（删除图标），点击后**只删 115 云下载里的任务记录，保留已下载的文件**，
+插件本地任务表同步移除。用途是清掉 115 侧一直「等待中」的无源任务，让订阅换源重试。
+
+卡片标题右侧还有「清理已完成（N）」按钮：批量删除已完成任务的记录，**不删文件**，
+用来释放 115 云下载配额（115 的云下载任务总数有上限，1500 条左右）。
+
+> 这两个按钮对应插件接口 `POST /plugin/Cloud115Offline/tasks/delete`（参数 `hash`、`delete_files`）
+> 与 `POST /plugin/Cloud115Offline/tasks/clear-completed`，也可以直接用 curl 调用。
+
 ## 下载流程
 
 1. 订阅命中后 MoviePilot 调用 `torrents/add`，网关登记本地任务
