@@ -100,6 +100,41 @@ class Cloud115Backend:
         """云下载目标目录 id"""
         return self._dir_id
 
+    def set_dir_id(self, dir_id: str) -> None:
+        """
+        更新云下载目标目录 id
+
+        :param dir_id (str): 目录 id，空值按根目录处理
+        """
+        self._dir_id = str(dir_id or "0").strip() or "0"
+
+    def resolve_dir_id(self, path: str) -> str:
+        """
+        把 115 目录路径解析成目录 id
+
+        路径来自 MoviePilot 存储目录树的选择结果，与 115 网盘内的路径一致
+
+        :param path (str): 以 ``/`` 开头的目录路径，例如 ``/我的接收/云下载``
+
+        :return str: 目录 id，根目录返回 ``0``，解析不到返回空字符串
+        """
+        target = (path or "").strip()
+        if not target:
+            return ""
+        if not target.startswith("/"):
+            target = f"/{target}"
+        if len(target) > 1:
+            target = target.rstrip("/")
+        if target == "/":
+            return "0"
+        response = self._call("fs_dir_getid", {"path": target})
+        found = _first(response, "id", "cid", "file_id")
+        if found in (None, ""):
+            data = response.get("data")
+            if isinstance(data, dict):
+                found = _first(data, "id", "cid", "file_id")
+        return "" if found in (None, "") else str(found)
+
     def _get_client(self):
         """
         惰性创建 p115client 实例

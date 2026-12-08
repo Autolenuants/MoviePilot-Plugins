@@ -489,13 +489,14 @@
         "name": "115云下载",
         "description": "把 115 云下载接入为 MoviePilot 下载器，支持磁力、种子、选集与状态回传",
         "labels": "下载器,115",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "icon": "https://raw.githubusercontent.com/Autolenuants/MoviePilot-Plugins/main/icons/cloud115offline.svg",
         "author": "Autolenuants",
         "level": 1,
         "release": true,
         "system_version": ">=2.13.14",
         "history": {
+            "v1.1.0": "支持在 115 目录树中点选云下载目录，保存时自动解析为目录 ID；本机挂载路径同样可点选",
             "v1.0.0": "首个版本：内置 qBittorrent 兼容网关，支持磁力与种子添加、按集选集、暂停继续删除、状态同步，可复用 115网盘STRM助手 的 Cookie"
         }
     }

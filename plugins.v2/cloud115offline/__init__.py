@@ -41,7 +41,7 @@ class Cloud115Offline(_PluginBase):
     # 插件图标
     plugin_icon = "cloud115offline.svg"
     # 插件版本
-    plugin_version = "1.0.0"
+    plugin_version = "1.1.0"
     # 插件作者
     plugin_author = "Autolenuants"
     # 作者主页
@@ -59,7 +59,10 @@ class Cloud115Offline(_PluginBase):
         self._enabled: bool = False
         self._cookie_source: str = "strmhelper"
         self._cookie: str = ""
+        self._storage: str = ""
+        self._dir_path: str = ""
         self._dir_id: str = "0"
+        self._dir_note: str = ""
         self._port: int = _DEFAULT_PORT
         self._sync_interval: int = 30
         self._onlyonce: bool = False
@@ -81,7 +84,10 @@ class Cloud115Offline(_PluginBase):
         self._enabled = bool(current.get("enabled"))
         self._cookie_source = str(current.get("cookie_source") or "strmhelper")
         self._cookie = str(current.get("cookie") or "").strip()
+        self._storage = str(current.get("storage") or "").strip()
+        self._dir_path = str(current.get("dir_path") or "").strip()
         self._dir_id = str(current.get("dir_id") or "0").strip() or "0"
+        self._dir_note = ""
         self._port = _as_port(current.get("port"))
         self._sync_interval = _as_interval(current.get("sync_interval"))
         self._onlyonce = bool(current.get("onlyonce"))
@@ -103,6 +109,7 @@ class Cloud115Offline(_PluginBase):
 
         self._startup_error = ""
         backend = Cloud115Backend(cookie=cookie, dir_id=self._dir_id, logger=logger)
+        self._dir_id = self._resolve_dir_id(backend)
         store = TaskStore(self.get_data_path() / "tasks.json", logger)
         bridge = QbBridge(
             store=store,
@@ -132,6 +139,8 @@ class Cloud115Offline(_PluginBase):
                 "enabled": self._enabled,
                 "cookie_source": self._cookie_source,
                 "cookie": self._cookie,
+                "storage": self._storage,
+                "dir_path": self._dir_path,
                 "dir_id": self._dir_id,
                 "port": self._port,
                 "sync_interval": self._sync_interval,
@@ -241,6 +250,63 @@ class Cloud115Offline(_PluginBase):
             return {"ok": False, "message": self._startup_error or "插件未就绪"}
         return self._backend.check()
 
+    def _resolve_dir_id(self, backend: Cloud115Backend) -> str:
+        """
+        把目录树中选择的路径解析成 115 目录 id
+
+        路径解析失败时回退到手工填写的目录 id，并把原因记录到页面提示
+
+        :param backend (Cloud115Backend): 已绑定 Cookie 的 115 后端
+
+        :return str: 最终生效的目录 id
+        """
+        fallback = self._dir_id or "0"
+        raw_path = (self._dir_path or "").strip()
+        if not raw_path:
+            backend.set_dir_id(fallback)
+            return fallback
+        if not raw_path.strip("/"):
+            backend.set_dir_id("0")
+            return "0"
+        try:
+            resolved = backend.resolve_dir_id(raw_path)
+        except Exception as err:
+            self._dir_note = f"目录 {raw_path} 解析失败，已回退到目录 ID {fallback}：{err}"
+            logger.warning(f"115云下载：{self._dir_note}")
+            backend.set_dir_id(fallback)
+            return fallback
+        if not resolved:
+            self._dir_note = f"目录 {raw_path} 在 115 中不存在，已回退到目录 ID {fallback}"
+            logger.warning(f"115云下载：{self._dir_note}")
+            backend.set_dir_id(fallback)
+            return fallback
+        backend.set_dir_id(resolved)
+        logger.info(f"115云下载：目录 {raw_path} 解析为 id {resolved}")
+        return resolved
+
+    @staticmethod
+    def _storage_options() -> List[Dict[str, str]]:
+        """
+        读取 MoviePilot 已注册的存储，作为目录树的数据源
+
+        :return List: 下拉选项，value 为存储类型（目录树按类型分发）
+        """
+        try:
+            from app.helper.storage import StorageHelper
+
+            confs = StorageHelper.get_storagies() or []
+        except Exception as err:
+            logger.debug(f"115云下载：读取存储配置失败 {err}")
+            return []
+        options: List[Dict[str, str]] = []
+        for conf in confs:
+            storage_type = str(getattr(conf, "type", "") or "").strip()
+            if not storage_type:
+                continue
+            name = str(getattr(conf, "name", "") or "").strip() or storage_type
+            options.append({"title": name, "value": storage_type})
+        return options
+
     def _save_status(self) -> None:
         """把运行状态写入插件数据，供页面与 API 展示"""
         try:
@@ -260,7 +326,9 @@ class Cloud115Offline(_PluginBase):
                 "last_sync_error": stats.get("last_sync_error"),
                 "startup_error": self._startup_error,
                 "cookie_source": self._cookie_source,
+                "dir_path": self._dir_path,
                 "dir_id": self._dir_id,
+                "dir_note": self._dir_note,
                 "checked_at": int(time.time()),
             })
             if self._bridge and self._store:
@@ -308,6 +376,9 @@ class Cloud115Offline(_PluginBase):
         tasks = self.get_data("tasks") or []
         address = status.get("address") or f"http://127.0.0.1:{self._port}"
         startup_error = status.get("startup_error") or ""
+        dir_note = status.get("dir_note") or ""
+        dir_path = status.get("dir_path") or ""
+        dir_text = f"{dir_path}（ID {status.get('dir_id') or '0'}）" if dir_path else "115 根目录"
 
         content: List[dict] = [{
             "component": "VRow",
@@ -350,9 +421,10 @@ class Cloud115Offline(_PluginBase):
                             "component": "div",
                             "props": {"class": "text-body-2"},
                             "text": (
+                                f"云下载目录：{dir_text}。"
                                 "接入步骤：设置 → 下载器 → 新增，类型选择 qBittorrent，"
                                 f"地址填 {address} 的主机与端口，用户名密码任意填写；"
-                                "保存目录请填写 115 目标目录在本机的挂载路径，"
+                                "下载目录请选择与云下载目录对应的本机挂载路径，"
                                 "MoviePilot 会按该路径整理文件。"
                             ),
                         }],
@@ -382,10 +454,30 @@ class Cloud115Offline(_PluginBase):
                 }],
             }],
         }]
+        if dir_note:
+            content.insert(3, {
+                "component": "VRow",
+                "content": [{
+                    "component": "VCol",
+                    "props": {"cols": 12},
+                    "content": [{
+                        "component": "VAlert",
+                        "props": {
+                            "type": "warning",
+                            "variant": "tonal",
+                            "density": "compact",
+                            "class": "mb-3",
+                            "text": dir_note,
+                        },
+                    }],
+                }],
+            })
         return content
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
         """配置表单"""
+        storage_options = self._storage_options()
+        default_storage = _default_storage(storage_options)
         return [{
             "component": "VForm",
             "content": [{
@@ -427,6 +519,8 @@ class Cloud115Offline(_PluginBase):
                                 {"title": "复用 P115StrmHelper", "value": "strmhelper"},
                                 {"title": "手动填写", "value": "manual"},
                             ],
+                            "item-title": "title",
+                            "item-value": "value",
                             "hint": "复用时会读取 P115StrmHelper 插件已登录的 Cookie",
                             "persistent-hint": True,
                         },
@@ -449,8 +543,15 @@ class Cloud115Offline(_PluginBase):
             }, {
                 "component": "VRow",
                 "content": [
-                    _col_text("dir_id", "云下载保存目录 ID", "0", 12, 4,
-                              "115 中接收云下载文件的目录 ID，0 表示根目录"),
+                    _storage_field(storage_options),
+                    _path_field("dir_path", "云下载保存目录", "storage", 12, 8,
+                                "点右侧文件夹图标可在 115 目录树中点选，保存时自动解析成目录 ID"),
+                ],
+            }, {
+                "component": "VRow",
+                "content": [
+                    _col_text("dir_id", "目录 ID（兜底）", "0", 12, 4,
+                              "一般留空；仅当目录树不可用或未选择目录时生效，0 表示根目录"),
                     _col_text("port", "网关端口", str(_DEFAULT_PORT), 12, 4,
                               "MoviePilot 连接本网关使用的端口，需与下载器配置一致"),
                     _col_text("sync_interval", "状态同步间隔（秒）", "30", 12, 4,
@@ -458,9 +559,9 @@ class Cloud115Offline(_PluginBase):
                 ],
             }, {
                 "component": "VRow",
-                "content": [_col_text(
-                    "mount_path", "默认保存路径（可选）", "", 12, 12,
-                    "115 目标目录在本机的挂载路径，例如 /115/云下载；填写后作为任务的默认保存目录",
+                "content": [_path_field(
+                    "mount_path", "默认保存路径（本机挂载）", "local", 12, 12,
+                    "与云下载目录对应的本机挂载路径，点右侧图标可在本机目录中选择",
                 )],
             }],
         }], {
@@ -469,6 +570,8 @@ class Cloud115Offline(_PluginBase):
             "delete_files": False,
             "cookie_source": "strmhelper",
             "cookie": "",
+            "storage": default_storage,
+            "dir_path": "",
             "dir_id": "0",
             "port": _DEFAULT_PORT,
             "sync_interval": 30,
@@ -499,6 +602,81 @@ def _col_text(model: str, label: str, placeholder: str, cols: int, md: int, hint
         "props": {"cols": cols, "md": md},
         "content": [{"component": "VTextField", "props": props}],
     }
+
+
+def _storage_field(options: List[Dict[str, str]]) -> dict:
+    """
+    构造 115 存储选择列
+
+    没有可用存储时退化为文本框，避免目录树拿不到数据时无法配置
+
+    :param options (List): 存储下拉选项
+
+    :return dict: 表单列
+    """
+    if not options:
+        return _col_text(
+            "storage", "115 网盘存储", "115网盘", 12, 4,
+            "未检测到已注册的存储；安装 115 网盘存储插件后可在目录树中点选，或直接填写目录 ID",
+        )
+    return {
+        "component": "VCol",
+        "props": {"cols": 12, "md": 4},
+        "content": [{
+            "component": "VSelect",
+            "props": {
+                "model": "storage",
+                "label": "115 网盘存储",
+                "items": options,
+                "item-title": "title",
+                "item-value": "value",
+                "hint": "目录树按该存储读取，需与 115 网盘对应",
+                "persistent-hint": True,
+            },
+        }],
+    }
+
+
+def _path_field(model: str, label: str, storage: str, cols: int, md: int, hint: str = "") -> dict:
+    """
+    构造一个带目录树的路径列
+
+    ``storage`` 传入 ``storage`` 时，表单渲染器会把它当成配置键动态取值，
+    这样切换存储后目录树会跟着切换
+
+    :param model (str): 绑定的配置键
+    :param label (str): 显示名称
+    :param storage (str): 存储类型，或同名的配置键
+    :param cols (int): 栅格宽度
+    :param md (int): 中大屏栅格宽度
+    :param hint (str): 提示文案
+
+    :return dict: 表单列
+    """
+    props: Dict[str, Any] = {"model": model, "label": label, "storage": storage}
+    if hint:
+        props["hint"] = hint
+        props["persistent-hint"] = True
+    return {
+        "component": "VCol",
+        "props": {"cols": cols, "md": md},
+        "content": [{"component": "VPathField", "props": props}],
+    }
+
+
+def _default_storage(options: List[Dict[str, str]]) -> str:
+    """
+    挑选默认存储，优先名称或类型里带 115 的项
+
+    :param options (List): 存储下拉选项
+
+    :return str: 存储类型
+    """
+    for option in options:
+        text = f"{option.get('title', '')}{option.get('value', '')}"
+        if "115" in text:
+            return str(option.get("value") or "")
+    return str(options[0].get("value") or "") if options else ""
 
 
 def _stat_card(title: str, value: Any) -> dict:
