@@ -29,6 +29,8 @@ from .store import TaskStore
 # 复用 Cookie 的来源插件（配置键为 ``plugin.<类名>``，Cookie 字段为 ``cookies``）
 _STRM_HELPER_IDS = ("P115StrmHelper", "p115strmhelper", "P115Strmhelper")
 _DEFAULT_PORT = 11580
+# 插件详情页最多展示的任务条数
+_PAGE_TASK_LIMIT = 12
 
 
 class Cloud115Offline(_PluginBase):
@@ -41,7 +43,7 @@ class Cloud115Offline(_PluginBase):
     # 插件图标
     plugin_icon = "cloud115offline.svg"
     # 插件版本
-    plugin_version = "1.1.8"
+    plugin_version = "1.1.9"
     # 插件作者
     plugin_author = "Autolenuants"
     # 作者主页
@@ -437,22 +439,7 @@ class Cloud115Offline(_PluginBase):
             "content": [{
                 "component": "VCol",
                 "props": {"cols": 12},
-                "content": [{
-                    "component": "VDataTable",
-                    "props": {
-                        "headers": [
-                            {"title": "名称", "key": "name"},
-                            {"title": "状态", "key": "state"},
-                            {"title": "进度", "key": "progress"},
-                            {"title": "大小", "key": "size"},
-                            {"title": "更新时间", "key": "updated"},
-                        ],
-                        "items": tasks,
-                        "density": "compact",
-                        "items-per-page": 10,
-                        "no-data-text": "暂无任务",
-                    },
-                }],
+                "content": [_task_list(tasks)],
             }],
         }]
         if dir_note:
@@ -704,6 +691,108 @@ def _stat_card(title: str, value: Any) -> dict:
     }
 
 
+def _task_list(tasks: List[Dict[str, Any]]) -> dict:
+    """任务列表卡片：用卡片行渲染，不依赖 VDataTable（部分版本渲染为空）"""
+    shown = tasks[:_PAGE_TASK_LIMIT]
+    rows: List[dict] = []
+    for index, task in enumerate(shown):
+        if index:
+            rows.append({"component": "VDivider", "props": {"class": "my-2"}})
+        rows.append(_task_row(task))
+    body: List[dict] = rows or [{
+        "component": "VAlert",
+        "props": {
+            "type": "info",
+            "variant": "tonal",
+            "density": "compact",
+            "class": "mb-0",
+            "text": "暂无任务：MoviePilot 提交下载后会出现在这里",
+        },
+    }]
+    title = f"下载任务（显示 {len(shown)} 条 / 共 {len(tasks)} 条）" if tasks else "下载任务"
+    return {
+        "component": "VCard",
+        "props": {"variant": "tonal"},
+        "content": [{
+            "component": "VCardTitle",
+            "props": {"class": "text-body-2 text-medium-emphasis"},
+            "text": title,
+        }, {
+            "component": "VCardText",
+            "content": body,
+        }],
+    }
+
+
+def _task_row(task: Dict[str, Any]) -> dict:
+    """一条任务：名称与内容路径 + 状态 + 进度 + 大小与时间"""
+    state = str(task.get("state") or "-")
+    color = _state_color(state)
+    percent = float(task.get("percent") or 0.0)
+    head: List[dict] = [{
+        "component": "div",
+        "props": {"class": "text-body-2 text-truncate"},
+        "text": task.get("name") or "-",
+    }, {
+        "component": "div",
+        "props": {"class": "text-caption text-medium-emphasis text-truncate"},
+        "text": task.get("content_path") or "未定位内容路径",
+    }]
+    if task.get("error"):
+        head.append({
+            "component": "div",
+            "props": {"class": "text-caption text-error"},
+            "text": str(task["error"]),
+        })
+    return {
+        "component": "VRow",
+        "props": {"align": "center"},
+        "content": [{
+            "component": "VCol",
+            "props": {"cols": 12, "md": 6},
+            "content": head,
+        }, {
+            "component": "VCol",
+            "props": {"cols": 6, "md": 2},
+            "content": [{
+                "component": "VChip",
+                "props": {"size": "small", "variant": "tonal", "color": color},
+                "text": state,
+            }],
+        }, {
+            "component": "VCol",
+            "props": {"cols": 6, "md": 2},
+            "content": [{
+                "component": "VProgressLinear",
+                "props": {"model-value": percent, "color": color, "height": 6, "rounded": True},
+            }, {
+                "component": "div",
+                "props": {"class": "text-caption text-medium-emphasis mt-1"},
+                "text": f"{percent:.1f}%",
+            }],
+        }, {
+            "component": "VCol",
+            "props": {"cols": 12, "md": 2},
+            "content": [{
+                "component": "div",
+                "props": {"class": "text-caption text-medium-emphasis"},
+                "text": f"{task.get('size') or '-'} · {task.get('updated') or '-'}",
+            }],
+        }],
+    }
+
+
+def _state_color(state: str) -> str:
+    """状态对应的主题色"""
+    if state == "已完成":
+        return "success"
+    if state == "异常":
+        return "error"
+    if state == "已暂停":
+        return "warning"
+    return "info"
+
+
 def _pick_cookie(conf: Any) -> str:
     """从插件配置里取出 115 Cookie"""
     if not isinstance(conf, dict):
@@ -742,6 +831,7 @@ def _task_view(task: Dict[str, Any]) -> Dict[str, Any]:
         "name": task.get("name"),
         "state": _state_text(task.get("state")),
         "progress": f"{progress * 100:.1f}%",
+        "percent": round(progress * 100, 1),
         "size": _human_size(size),
         "content_path": task.get("content_path") or "",
         "error": task.get("error") or "",
