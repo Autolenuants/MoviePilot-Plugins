@@ -46,7 +46,7 @@ class Cloud115Offline(_PluginBase):
     # 插件图标
     plugin_icon = "cloud115offline.svg"
     # 插件版本
-    plugin_version = "1.1.13"
+    plugin_version = "1.1.14"
     # 插件作者
     plugin_author = "Autolenuants"
     # 作者主页
@@ -356,9 +356,11 @@ class Cloud115Offline(_PluginBase):
             {"path": "/test", "endpoint": self.api_test, "methods": ["POST"],
              "summary": "连通性自检", "description": "校验 Cookie 与云下载配额"},
             {"path": "/tasks/delete", "endpoint": self.api_delete_task, "methods": ["POST"],
-             "summary": "删除任务", "description": "删除指定 115 云下载任务，默认保留已下载的文件"},
+             "summary": "删除任务", "description": "删除指定 115 云下载任务，默认保留已下载的文件",
+             "auth": "bear"},
             {"path": "/tasks/clear-completed", "endpoint": self.api_clear_completed, "methods": ["POST"],
-             "summary": "清理已完成任务", "description": "删除已完成任务记录以释放云下载配额，不删除文件"},
+             "summary": "清理已完成任务", "description": "删除已完成任务记录以释放云下载配额，不删除文件",
+             "auth": "bear"},
         ]
 
     async def api_status(self) -> Dict[str, Any]:
