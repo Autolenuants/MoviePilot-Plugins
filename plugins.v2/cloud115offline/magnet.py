@@ -14,7 +14,7 @@ import binascii
 import hashlib
 import re
 from typing import Any, Dict, List, Optional, Union
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote, unquote, unquote_plus, urlparse
 
 _BTIH_RE = re.compile(r"urn:btih:([A-Za-z0-9]+)", re.IGNORECASE)
 _HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
@@ -176,7 +176,9 @@ def _magnet_params(magnet: str):
         if "=" not in pair:
             continue
         key, value = pair.split("=", 1)
-        yield key.lower(), unquote(value)
+        # 磁力链里的空格有两种写法：%20 和 +，后者要按表单编码解码，
+        # 否则种子名会带着加号进到 115 的目录名和任务名里
+        yield key.lower(), unquote_plus(value)
 
 
 def _name_from_url(url: str) -> str:

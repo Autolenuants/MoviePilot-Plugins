@@ -15,6 +15,7 @@ MoviePilot 只要按"qBittorrent 类型 + 本机地址"接入，就等价于把 
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -88,6 +89,8 @@ class QbBridge:
         self.default_save_path = (default_save_path or "").rstrip("/")
         self.cloud_dir_path = (cloud_dir_path or "").rstrip("/")
         self.allow_delete_files = bool(allow_delete_files)
+        # 分类目录路径 -> 115 目录 id，避免每次提交都解析一遍
+        self._dir_cid_cache: Dict[str, str] = {}
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.RLock()
@@ -164,10 +167,25 @@ class QbBridge:
         if sub_path is None:
             sub_path = _relative_sub_path(task.get("save_path") or "", self.cloud_dir_path)
 
+        # 再给任务套一层"以种子名命名的子目录"：
+        # 115 对根层级散文件的种子会把文件平铺进分类目录，MoviePilot 按种子名找目录就会落空，
+        # 整理因此永远失败。分类目录已存在时用它的目录 id 作为父目录、种子名作为一级子目录，
+        # 既保证每个种子都有独立文件夹，也不依赖 115 是否支持多级 savepath
+        folder = _task_folder_name(task)
+        base_dir = _join_path(self.cloud_dir_path, sub_path) if sub_path else self.cloud_dir_path
+        dir_id = self._dir_cid(base_dir)
+        if dir_id:
+            save_arg, dir_arg = folder, dir_id
+            content_path = _join_path(base_dir, folder)
+        else:
+            # 分类目录解析不到（如 115 目录还没建好）时退回旧行为，不让任务提交失败
+            save_arg, dir_arg = sub_path, ""
+            content_path = _join_path(task.get("save_path") or "", task.get("name") or "")
+
         if wanted is not None:
             try:
-                self.backend.add_bt(info_hash, wanted=wanted, save_path=sub_path)
-                self._mark_submitted(task, selection=True)
+                self.backend.add_bt(info_hash, wanted=wanted, save_path=save_arg, dir_id=dir_arg)
+                self._mark_submitted(task, selection=True, content_path=content_path)
                 return True
             except Exception as err:
                 errors.append(f"按选集提交失败：{err}")
@@ -175,8 +193,8 @@ class QbBridge:
 
         url = task.get("magnet") or magnet_util.build_magnet(info_hash, task.get("name"))
         try:
-            self.backend.add_url(url, save_path=sub_path)
-            self._mark_submitted(task, selection=False)
+            self.backend.add_url(url, save_path=save_arg, dir_id=dir_arg)
+            self._mark_submitted(task, selection=False, content_path=content_path)
             return True
         except Exception as err:
             errors.append(f"提交失败：{err}")
@@ -186,12 +204,46 @@ class QbBridge:
         self._log(f"任务 {task.get('name')} 提交到 115 失败：{message}", "error")
         return False
 
-    def _mark_submitted(self, task: Dict[str, Any], selection: bool) -> None:
+    def _dir_cid(self, path: str) -> str:
+        """
+        把 115 内的绝对路径解析成目录 id，解析结果缓存
+
+        :param path (str): 115 内的绝对目录路径（如 /云下载/完结）
+        :return str: 目录 id；解析不了返回空串
+        """
+        target = (path or "").strip().rstrip("/")
+        if not target:
+            return ""
+        cached = self._dir_cid_cache.get(target)
+        if cached is not None:
+            return cached
+        resolver = getattr(self.backend, "resolve_dir_id", None)
+        if resolver is None:
+            return ""
+        try:
+            cid = str(resolver(target) or "")
+        except Exception as err:
+            self._log(f"解析 115 目录 {target} 失败：{err}", "debug")
+            return ""
+        # 目录可能是稍后才建好的，失败时不缓存，下次提交再试
+        if cid:
+            self._dir_cid_cache[target] = cid
+        return cid
+
+    def _mark_submitted(self, task: Dict[str, Any], selection: bool,
+                        content_path: str = "") -> None:
         """记录提交状态"""
         p115 = dict(task.get("p115") or {})
         p115.update({"submitted": True, "submitted_at": int(time.time()), "selection": selection})
-        self.store.mutate(task["hash"], state=STATE_QUEUED if not task.get("paused") else STATE_PAUSED,
-                          deferred=False, error="", p115=p115)
+        fields: Dict[str, Any] = {
+            "state": STATE_QUEUED if not task.get("paused") else STATE_PAUSED,
+            "deferred": False,
+            "error": "",
+            "p115": p115,
+        }
+        if content_path:
+            fields["content_path"] = content_path
+        self.store.mutate(task["hash"], **fields)
         self._log(f"任务 {task.get('name')} 已提交到 115 云下载"
                   f"（{'按选集' if selection else '整包'}）")
 
@@ -274,13 +326,15 @@ class QbBridge:
         target_dir = f"{base}/{sub_path}".rstrip("/") if sub_path else (base or "/")
 
         self.store.mutate(task["hash"], persist=False, file_check_at=now)
-        try:
-            entries = lister(target_dir)
-        except Exception as err:
-            self._log(f"任务 {task.get('name')} 目录核对失败：{err}", "debug")
-            return False
-        if entries is None:
-            return False
+
+        # 新任务会被提交到 <分类>/<种子名> 子目录，老任务可能直接铺在分类目录，
+        # 两处都要核对，按顺序命中即止
+        candidates: List[str] = []
+        recorded = str(task.get("content_path") or "").rstrip("/")
+        if recorded and recorded != target_dir:
+            candidates.append(recorded)
+        if target_dir not in candidates:
+            candidates.append(target_dir)
 
         names = set()
         roots = set()
@@ -295,17 +349,27 @@ class QbBridge:
         if not names:
             return False
 
-        entry_names = set(entries)
-        content_path = ""
         task_name = str(task.get("name") or "").strip()
-        if len(roots) == 1 and roots <= entry_names:
-            # 种子带根目录：115 会在保存目录下建出同名目录
-            content_path = _join_path(save_path, next(iter(roots)))
-        elif task_name and task_name in entry_names and not names & entry_names:
-            content_path = _join_path(save_path, task_name)
-        elif names <= entry_names:
-            # 种子根层级就是文件本身：115 直接把文件铺进保存目录
-            content_path = save_path
+        content_path = ""
+        for check_dir in candidates:
+            try:
+                entries = lister(check_dir)
+            except Exception as err:
+                self._log(f"任务 {task.get('name')} 目录核对失败：{err}", "debug")
+                continue
+            if entries is None:
+                continue
+            entry_names = set(entries)
+            if len(roots) == 1 and roots <= entry_names:
+                # 种子带根目录：115 会在保存目录下建出同名目录
+                content_path = _join_path(check_dir, next(iter(roots)))
+            elif task_name and task_name in entry_names and not names & entry_names:
+                content_path = _join_path(check_dir, task_name)
+            elif names <= entry_names:
+                # 种子根层级就是文件本身：115 直接把文件铺进保存目录
+                content_path = check_dir
+            if content_path:
+                break
         if not content_path:
             return False
 
@@ -456,6 +520,29 @@ def _relative_sub_path(save_path: str, cloud_dir_path: str) -> str:
     if not save.startswith(prefix):
         return ""
     return save[len(prefix):].strip("/")
+
+
+_FOLDER_BAD_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+
+
+def _task_folder_name(task: Dict[str, Any]) -> str:
+    """
+    给任务生成 115 内的独立目录名
+
+    115 对"根层级就是散文件"的种子（例如 BDRip 合集把 13 个 mkv 直接放在根）
+    会把文件平铺在保存目录里，MoviePilot 却按种子名当目录去找，
+    整理时自然找不到源文件。统一让每个任务落进以种子名命名的子目录，
+    既贴合常见种子的结构，也让 content_path 恒定指向真实存在的目录
+
+    :param task (Dict): 本地任务
+    :return str: 可用作 115 目录名的字符串
+    """
+    name = str(task.get("name") or "").strip() or str(task.get("hash") or "")[:12]
+    name = _FOLDER_BAD_CHARS.sub("_", name).strip(". ")
+    # 115 对过长的目录名不友好，保守截断
+    if len(name) > 100:
+        name = name[:100].strip(". ")
+    return name or str(task.get("hash") or "")[:12]
 
 
 def _wanted_indexes(task: Dict[str, Any]) -> Optional[List[int]]:

@@ -221,30 +221,32 @@ class Cloud115Backend:
             self._last_error = ""
             return response if isinstance(response, dict) else {}
 
-    def add_url(self, url: str, save_path: str = "") -> Dict[str, Any]:
+    def add_url(self, url: str, save_path: str = "", dir_id: str = "") -> Dict[str, Any]:
         """
         添加一条链接任务（磁力 / HTTP / 电驴）
 
         :param url (str): 链接
-        :param save_path (str): 115 目录下的相对子路径
+        :param save_path (str): 相对 ``dir_id``（默认云下载目录）的一级子目录名
+        :param dir_id (str): 覆盖保存目录 id，用于让任务落到分类目录下
         :return Dict: 115 的原始响应
         """
-        payload: Dict[str, Any] = {"url[0]": url, "wp_path_id": self._dir_id}
+        payload: Dict[str, Any] = {"url[0]": url, "wp_path_id": str(dir_id or self._dir_id)}
         if save_path:
             payload["savepath"] = save_path
         return self._call("clouddownload_task_add_urls", payload)
 
     def add_bt(self, info_hash: str, wanted: Optional[Iterable[int]] = None,
-               save_path: str = "") -> Dict[str, Any]:
+               save_path: str = "", dir_id: str = "") -> Dict[str, Any]:
         """
         添加一个 BT 任务，可指定要下载的文件索引
 
         :param info_hash (str): 40 位 hex
         :param wanted (Iterable): 需要下载的文件索引；None 表示全部
-        :param save_path (str): 115 目录下的相对子路径
+        :param save_path (str): 相对 ``dir_id``（默认云下载目录）的一级子目录名
+        :param dir_id (str): 覆盖保存目录 id，用于让任务落到分类目录下
         :return Dict: 115 的原始响应
         """
-        payload: Dict[str, Any] = {"info_hash": info_hash, "wp_path_id": self._dir_id}
+        payload: Dict[str, Any] = {"info_hash": info_hash, "wp_path_id": str(dir_id or self._dir_id)}
         if wanted is not None:
             payload["wanted"] = ",".join(str(index) for index in sorted(set(wanted)))
         if save_path:
