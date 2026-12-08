@@ -43,7 +43,7 @@ class Cloud115Offline(_PluginBase):
     # 插件图标
     plugin_icon = "cloud115offline.svg"
     # 插件版本
-    plugin_version = "1.1.10"
+    plugin_version = "1.1.11"
     # 插件作者
     plugin_author = "Autolenuants"
     # 作者主页

@@ -467,7 +467,12 @@ class QbBridge:
             name = remote["name"]
 
         save_path = task.get("save_path") or self.default_save_path
-        content_path = task.get("content_path") or _join_path(save_path, name)
+        content_path = task.get("content_path") or ""
+        # 磁力提交时拿不到种子名，content_path 只能先按 hash 占位；115 回来后有了真实文件名，
+        # 且 115 对磁力（add_task_urls）不支持 savepath、文件是平铺在分类目录里的，
+        # 所以这里把占位路径改成真实的文件级路径，MoviePilot 才能按文件整理
+        if not content_path or PurePosixPath(content_path).name == task["hash"]:
+            content_path = _join_path(save_path, name)
 
         p115 = dict(task.get("p115") or {})
         p115.update({
