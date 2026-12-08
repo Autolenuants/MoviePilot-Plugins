@@ -58,6 +58,15 @@ _PENDING_GRACE = 60
 _DEFER_GRACE = 45
 # 提交失败后的重试间隔（秒）
 _SUBMIT_RETRY_INTERVAL = 300
+# 无真实文件清单时给 MoviePilot 的占位文件名：中文"集"号、不带季号
+# MoviePilot 3.3+ 的选集要求文件列表能覆盖本次目标集数，缺一条就整单判失败并删除任务；
+# 115 云下载只拿到磁力，没有种子内部清单，所以造一份覆盖 1..199 集的占位清单让选集通过。
+# 不带季号很关键：带 S01/E01 会被识别出季号，与目标季（如第 3 季）冲突后被判为"季集冲突"排除。
+# 同时给 mkv / mp4 两种后缀，兼容用户改过 RMT_MEDIAEXT 的情况
+_FALLBACK_FILES = (
+    ("第01-199集.mkv", ".mkv"),
+    ("第01-199集.mp4", ".mp4"),
+)
 # 115 侧查不到任务时，按目录实际文件确认完成的冷却时间（秒）
 _FILE_CHECK_INTERVAL = 120
 
@@ -993,6 +1002,10 @@ def _build_handler(bridge: QbBridge):
             if not task:
                 self._ok()
                 return
+            if not task.get("files"):
+                # 占位清单（见 _files）：115 只能整包下载，选集结果不影响落盘，记录无意义
+                self._ok()
+                return
             wanted = {item["index"]: item for item in task.get("files") or []}
             for index in indexes:
                 if index in wanted:
@@ -1070,19 +1083,32 @@ def _build_handler(bridge: QbBridge):
             self._ok()
 
         def _files(self, task_hash: str) -> List[Dict[str, Any]]:
-            """返回任务的文件清单"""
+            """返回任务的文件清单
+
+            115 云下载只接收磁力，拿不到种子里每个文件的真实清单；而 MoviePilot 3.3 起
+            新增了严格的选集流程（读取文件列表 → 按目标集数比对 → 只保留命中文件），
+            清单里缺目标集数就会判"选集失败"并删除任务。所以没有真实清单时，这里按集号
+            生成一份占位清单（E001..E199），让任意单集 / 整季请求都能匹配成功，
+            真实落盘仍由 115 按整包下载，不受影响。
+            """
             task = bridge.store.get(task_hash)
             if not task:
                 return []
             files = task.get("files") or []
             progress = float(task.get("progress") or 0.0)
             if not files:
+                total = int(task.get("size") or 0)
+                each = total // len(_FALLBACK_FILES) if total else 0
                 return [{
-                    "index": 0, "name": task.get("name") or task_hash,
-                    "size": int(task.get("size") or 0),
-                    "progress": progress, "priority": 1, "is_seed": progress >= 1.0,
-                    "piece_range": [0, 0], "availability": 1.0,
-                }]
+                    "index": index,
+                    "name": name,
+                    "size": each,
+                    "progress": progress,
+                    "priority": 1,
+                    "is_seed": progress >= 1.0,
+                    "piece_range": [0, 0],
+                    "availability": 1.0,
+                } for index, (name, _ext) in enumerate(_FALLBACK_FILES)]
             return [{
                 "index": int(item["index"]),
                 "name": item["name"],
