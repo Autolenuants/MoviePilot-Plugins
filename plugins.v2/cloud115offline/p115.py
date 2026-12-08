@@ -444,7 +444,8 @@ def classify(task: Dict[str, Any]) -> str:
         return "completed"
 
     text = str(task.get("status_text") or "")
-    if "完成" in text:
+    # 115 对已完成任务既可能写「下载完成」也可能写「下载成功」
+    if "完成" in text or "成功" in text:
         return "completed"
     if "失败" in text or "错误" in text or "异常" in text or "违规" in text:
         return "failed"
