@@ -432,24 +432,32 @@ def classify(task: Dict[str, Any]) -> str:
     """
     把 115 任务归类成插件内部状态
 
+    115 的状态码语义在不同接口/版本间并不统一（同一个数字既可能是"等待中"
+    也可能是"已完成"），因此以接口返回的中文文案为准，数字码只在文案缺失时兜底；
+    否则排队中的任务会被误判成失败，MoviePilot 侧永远不触发整理
+
     :param task (Dict): 归一后的任务
     :return str: completed / failed / running / queued
     """
     percent = _as_float(task.get("percent"))
     if percent >= 1.0:
         return "completed"
-    status = _as_int(task.get("status"), -1)
-    if status in _FAILED_RANGE:
+
+    text = str(task.get("status_text") or "")
+    if "完成" in text:
+        return "completed"
+    if "失败" in text or "错误" in text or "异常" in text or "违规" in text:
         return "failed"
+    if "下载中" in text or "进行" in text or "传输" in text:
+        return "running"
+    if "等待" in text or "排队" in text or "待" in text or "审核" in text:
+        return "queued"
+
+    status = _as_int(task.get("status"), -1)
     if status in _COMPLETED_CODES:
         return "completed"
     if status == _RUNNING_CODE:
         return "running"
-    text = str(task.get("status_text") or "")
-    if "完成" in text:
-        return "completed"
-    if "失败" in text or "错误" in text:
+    if status in _FAILED_RANGE:
         return "failed"
-    if "下载中" in text or "进行" in text:
-        return "running"
     return "queued"
