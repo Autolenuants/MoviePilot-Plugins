@@ -18,6 +18,7 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
@@ -54,6 +55,8 @@ _READ_ONLY_PATHS = {
 _PENDING_GRACE = 60
 # 暂停后延迟提交给 115 的等待时间：MoviePilot 会先暂停添加、选集，再恢复
 _DEFER_GRACE = 45
+# 115 侧查不到任务时，按目录实际文件确认完成的冷却时间（秒）
+_FILE_CHECK_INTERVAL = 120
 
 
 class QbBridge:
@@ -227,6 +230,12 @@ class QbBridge:
                 if not remote and task.get("name"):
                     remote = by_name.get(task["name"])
                 if not remote:
+                    # 115 对已缓存资源会"秒传"：文件直接落盘且不保留任务记录，
+                    # 此时按目标目录里的实际文件确认完成，否则 MoviePilot 会一直停在 0%
+                    if task.get("state") not in (STATE_COMPLETED, STATE_ERROR) \
+                            and self._confirm_by_files(task, now):
+                        updated += 1
+                        continue
                     if task.get("state") not in (STATE_COMPLETED, STATE_ERROR):
                         self.store.mutate(task["hash"], state=STATE_QUEUED, dlspeed=0, persist=False)
                     continue
@@ -234,6 +243,82 @@ class QbBridge:
                     updated += 1
             self.store.save()
             return {"ok": True, "message": "", "remote": len(remote_tasks), "updated": updated}
+
+    def _confirm_by_files(self, task: Dict[str, Any], now: int) -> bool:
+        """
+        按 115 目标目录里的实际文件确认任务已完成
+
+        115 秒传不会留下云下载任务记录，只看任务列表会让这类任务永远停在 0%；
+        这里在 115 明确查不到任务时，退一步核对目录内容，命中即标记完成，
+        并按文件的实际层级修正 content_path（115 会把种子根层级直接铺到保存目录里）
+
+        :param task (Dict): 本地任务
+        :param now (int): 当前时间戳
+
+        :return bool: 是否已确认完成
+        """
+        files = [item for item in (task.get("files") or []) if int(item.get("priority", 1)) > 0]
+        if not files:
+            return False
+        if now - int(task.get("file_check_at") or 0) < _FILE_CHECK_INTERVAL:
+            return False
+        lister = getattr(self.backend, "list_dir_entries", None)
+        if not callable(lister):
+            return False
+
+        save_path = task.get("save_path") or self.default_save_path or ""
+        sub_path = task.get("sub_path")
+        if sub_path is None:
+            sub_path = _relative_sub_path(save_path, self.cloud_dir_path)
+        base = (self.cloud_dir_path or "").rstrip("/")
+        target_dir = f"{base}/{sub_path}".rstrip("/") if sub_path else (base or "/")
+
+        self.store.mutate(task["hash"], persist=False, file_check_at=now)
+        try:
+            entries = lister(target_dir)
+        except Exception as err:
+            self._log(f"任务 {task.get('name')} 目录核对失败：{err}", "debug")
+            return False
+        if entries is None:
+            return False
+
+        names = set()
+        roots = set()
+        for item in files:
+            raw = str(item.get("name") or "").replace("\\", "/").strip("/")
+            if not raw:
+                continue
+            names.add(PurePosixPath(raw).name)
+            parts = PurePosixPath(raw).parts
+            if len(parts) > 1:
+                roots.add(parts[0])
+        if not names:
+            return False
+
+        entry_names = set(entries)
+        content_path = ""
+        task_name = str(task.get("name") or "").strip()
+        if len(roots) == 1 and roots <= entry_names:
+            # 种子带根目录：115 会在保存目录下建出同名目录
+            content_path = _join_path(save_path, next(iter(roots)))
+        elif task_name and task_name in entry_names and not names & entry_names:
+            content_path = _join_path(save_path, task_name)
+        elif names <= entry_names:
+            # 种子根层级就是文件本身：115 直接把文件铺进保存目录
+            content_path = save_path
+        if not content_path:
+            return False
+
+        size = sum(int(item.get("size") or 0) for item in files) or int(task.get("size") or 0)
+        self.store.mutate(
+            task["hash"], persist=False,
+            state=STATE_COMPLETED, progress=1.0, error="",
+            size=size, downloaded=size, dlspeed=0,
+            content_path=content_path,
+            completion_on=int(task.get("completion_on") or now),
+        )
+        self._log(f"任务 {task.get('name')} 在 115 上已秒传完成，按目录内容标记完成")
+        return True
 
     def _apply_remote(self, task: Dict[str, Any], remote: Dict[str, Any], now: int) -> bool:
         """

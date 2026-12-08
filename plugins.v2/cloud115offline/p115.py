@@ -135,6 +135,46 @@ class Cloud115Backend:
                 found = _first(data, "id", "cid", "file_id")
         return "" if found in (None, "") else str(found)
 
+    def list_dir_entries(self, path: str) -> Optional[Dict[str, int]]:
+        """
+        列出 115 目录下的条目名与大小
+
+        用于兜底确认"秒传"场景：115 对已缓存过的资源会直接落盘且不留下任务记录，
+        此时只能按目标目录里的实际文件判断任务是否已经完成
+
+        :param path (str): 115 内的绝对目录路径，例如 /云下载/完结
+
+        :return Dict[str, int]: 名字 -> 字节数（目录为 0）；目录读不到时返回 None
+        """
+        target = (path or "").strip()
+        if not target:
+            return None
+        try:
+            from p115client.tool.iterdir import iterdir
+        except ImportError:
+            return None
+        cid = self.resolve_dir_id(target)
+        if cid in (None, ""):
+            return None
+        try:
+            try:
+                iterator = iterdir(self._get_client(), cid=int(cid), page_size=200, show_dir=1)
+            except TypeError:
+                # 不同 p115client 版本的 iterdir 关键字不完全一致，退回最小参数
+                iterator = iterdir(self._get_client(), cid=int(cid))
+            entries: Dict[str, int] = {}
+            for item in iterator:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or item.get("n") or item.get("file_name") or "").strip()
+                if not name or name in entries:
+                    continue
+                entries[name] = _as_int(item.get("size") or item.get("s"))
+            return entries
+        except Exception as err:
+            self._last_error = str(err)
+            return None
+
     def _get_client(self):
         """
         惰性创建 p115client 实例

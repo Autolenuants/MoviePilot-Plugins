@@ -489,13 +489,15 @@
         "name": "115云下载",
         "description": "把 115 云下载接入为 MoviePilot 下载器，支持磁力、种子、选集与状态回传",
         "labels": "下载器,115",
-        "version": "1.1.1",
+        "version": "1.1.2",
         "icon": "https://raw.githubusercontent.com/Autolenuants/MoviePilot-Plugins/main/icons/cloud115offline.svg",
         "author": "Autolenuants",
         "level": 1,
         "release": true,
         "system_version": ">=2.13.14",
         "history": {
+            "v1.1.2": "修复 115 秒传任务不落任务记录导致 MoviePilot 一直停在 0% 的问题：查不到任务时按目标目录的实际文件确认完成，并修正内容路径层级",
+            "v1.1.1": "透传 MoviePilot 传入的分类保存目录，115 内可按新番/完结/剧场版分别落盘",
             "v1.1.0": "支持在 115 目录树中点选云下载目录，保存时自动解析为目录 ID；本机挂载路径同样可点选",
             "v1.0.0": "首个版本：内置 qBittorrent 兼容网关，支持磁力与种子添加、按集选集、暂停继续删除、状态同步，可复用 115网盘STRM助手 的 Cookie"
         }
