@@ -46,7 +46,7 @@ class Cloud115Offline(_PluginBase):
     # 插件图标
     plugin_icon = "cloud115offline.svg"
     # 插件版本
-    plugin_version = "1.1.12"
+    plugin_version = "1.1.13"
     # 插件作者
     plugin_author = "Autolenuants"
     # 作者主页
@@ -782,9 +782,9 @@ def _task_list(tasks: List[Dict[str, Any]]) -> dict:
                 "variant": "text",
                 "color": "warning",
                 "prepend-icon": "mdi-broom",
-                "text": f"清理已完成（{done}）",
                 "title": "删除 115 上已完成的任务记录以释放云下载配额，不会删除已下载的文件",
             },
+            "text": f"清理已完成（{done}）",
             "events": {
                 "click": {
                     "api": f"/plugin/{_PLUGIN_ID}/tasks/clear-completed",
@@ -870,9 +870,10 @@ def _task_row(task: Dict[str, Any]) -> dict:
                     "size": "x-small",
                     "variant": "text",
                     "color": "error",
-                    "icon": "mdi-trash-can-outline",
+                    "prepend-icon": "mdi-delete-outline",
                     "title": "删除该任务（不删除 115 上已下载的文件）",
                 },
+                "text": "删除",
                 "events": {
                     "click": {
                         "api": f"/plugin/{_PLUGIN_ID}/tasks/delete",
