@@ -63,7 +63,7 @@ class QbBridge:
 
     def __init__(self, store: TaskStore, backend: Any, host: str = "127.0.0.1", port: int = 11580,
                  logger: Any = None, default_save_path: str = "",
-                 allow_delete_files: bool = False) -> None:
+                 allow_delete_files: bool = False, cloud_dir_path: str = "") -> None:
         """
         :param store (TaskStore): 任务表
         :param backend (Any): 115 后端（需实现 add_url / add_bt / list_tasks / pause / resume / delete）
@@ -75,6 +75,7 @@ class QbBridge:
 
             默认关闭：MoviePilot 整理完成后会按"删除源文件"的配置调用删除接口，
             而 115 上的文件正是媒体库的来源（通常通过挂载播放），误删代价不可逆
+        :param cloud_dir_path (str): 115 云下载保存目录，用于把下载器的保存路径换算成子目录
         """
         self.store = store
         self.backend = backend
@@ -82,6 +83,7 @@ class QbBridge:
         self.port = int(port or 11580)
         self.logger = logger
         self.default_save_path = (default_save_path or "").rstrip("/")
+        self.cloud_dir_path = (cloud_dir_path or "").rstrip("/")
         self.allow_delete_files = bool(allow_delete_files)
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
@@ -153,10 +155,15 @@ class QbBridge:
         wanted = _wanted_indexes(task)
         info_hash = task["hash"]
         errors: List[str] = []
+        # 把 MoviePilot 传来的保存目录换算成 115 云下载目录下的相对子路径，
+        # 这样 /云下载/完结/、/云下载/新番/ 这类分类目录才能真正落在 115 对应子目录里
+        sub_path = task.get("sub_path")
+        if sub_path is None:
+            sub_path = _relative_sub_path(task.get("save_path") or "", self.cloud_dir_path)
 
         if wanted is not None:
             try:
-                self.backend.add_bt(info_hash, wanted=wanted)
+                self.backend.add_bt(info_hash, wanted=wanted, save_path=sub_path)
                 self._mark_submitted(task, selection=True)
                 return True
             except Exception as err:
@@ -165,7 +172,7 @@ class QbBridge:
 
         url = task.get("magnet") or magnet_util.build_magnet(info_hash, task.get("name"))
         try:
-            self.backend.add_url(url)
+            self.backend.add_url(url, save_path=sub_path)
             self._mark_submitted(task, selection=False)
             return True
         except Exception as err:
@@ -332,6 +339,38 @@ def _join_path(base: str, name: str) -> str:
     if not base:
         return name
     return f"{base}/{name}"
+
+
+def _relative_sub_path(save_path: str, cloud_dir_path: str) -> str:
+    """
+    把下载器收到的保存目录换算成 115 云下载目录下的相对子路径
+
+    MoviePilot 会按"目录"配置把 /云下载/新番/、/云下载/完结/ 这类分类目录当作
+    savepath 传进来；115 只认 wp_path_id + 相对子路径，因此这里做一次换算，
+    让分类目录真正落到 115 对应子目录，整理时才能按同一路径找到文件
+
+    :param save_path (str): MoviePilot 传入的保存目录（如 /云下载/完结/）
+    :param cloud_dir_path (str): 插件配置的 115 云下载保存目录（如 /云下载）
+    :return str: 相对子路径（如 完结）；不在云下载目录之下时返回空串，表示落在云下载目录根
+    """
+    save = (save_path or "").strip()
+    if not save:
+        return ""
+    # 兼容 MoviePilot 未做路径映射时带上的存储前缀（如 u115:/云下载/完结/）
+    if ":" in save and save.split(":", 1)[1].startswith("/"):
+        save = save.split(":", 1)[1]
+    save = save.rstrip("/")
+    base = (cloud_dir_path or "").strip().rstrip("/")
+    if not base or base == "/":
+        return save.strip("/")
+    if ":" in base and base.split(":", 1)[1].startswith("/"):
+        base = base.split(":", 1)[1].rstrip("/")
+    if save == base:
+        return ""
+    prefix = f"{base}/"
+    if not save.startswith(prefix):
+        return ""
+    return save[len(prefix):].strip("/")
 
 
 def _wanted_indexes(task: Dict[str, Any]) -> Optional[List[int]]:
@@ -695,6 +734,9 @@ def _build_handler(bridge: QbBridge):
                 if existing:
                     merged = sorted({*[str(tag) for tag in existing.get("tags") or []], *tags})
                     bridge.store.mutate(task_hash, tags=merged)
+                    # 同一任务换了分类目录时，同步更新要落盘的子目录
+                    bridge.store.mutate(task_hash, save_path=save_path,
+                                        sub_path=_relative_sub_path(save_path, bridge.cloud_dir_path))
                     if not paused and not (existing.get("p115") or {}).get("submitted"):
                         bridge.submit(task_hash)
                     continue
@@ -707,6 +749,7 @@ def _build_handler(bridge: QbBridge):
                 task["paused"] = paused
                 task["deferred"] = paused
                 task["state"] = STATE_PAUSED if paused else STATE_QUEUED
+                task["sub_path"] = _relative_sub_path(save_path, bridge.cloud_dir_path)
                 task["content_path"] = _join_path(save_path, task["name"])
                 task["files"] = [
                     {"index": index, "name": item["name"], "size": item["size"], "priority": 1}

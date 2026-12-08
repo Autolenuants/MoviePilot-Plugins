@@ -489,7 +489,7 @@
         "name": "115云下载",
         "description": "把 115 云下载接入为 MoviePilot 下载器，支持磁力、种子、选集与状态回传",
         "labels": "下载器,115",
-        "version": "1.1.0",
+        "version": "1.1.1",
         "icon": "https://raw.githubusercontent.com/Autolenuants/MoviePilot-Plugins/main/icons/cloud115offline.svg",
         "author": "Autolenuants",
         "level": 1,

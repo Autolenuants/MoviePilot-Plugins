@@ -46,6 +46,7 @@ def new_task(task_hash: str, name: str, save_path: str = "") -> Dict[str, Any]:
         "progress": 0.0,
         "state": STATE_QUEUED,
         "save_path": save_path or "",
+        "sub_path": None,
         "content_path": "",
         "added_on": now,
         "completion_on": 0,

@@ -41,7 +41,7 @@ class Cloud115Offline(_PluginBase):
     # 插件图标
     plugin_icon = "cloud115offline.svg"
     # 插件版本
-    plugin_version = "1.1.0"
+    plugin_version = "1.1.1"
     # 插件作者
     plugin_author = "Autolenuants"
     # 作者主页
@@ -119,6 +119,7 @@ class Cloud115Offline(_PluginBase):
             logger=logger,
             default_save_path=str(current.get("mount_path") or ""),
             allow_delete_files=self._delete_files,
+            cloud_dir_path=self._dir_path,
         )
         try:
             bridge.start()
