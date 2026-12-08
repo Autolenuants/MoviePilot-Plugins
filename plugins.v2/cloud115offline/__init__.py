@@ -41,7 +41,7 @@ class Cloud115Offline(_PluginBase):
     # 插件图标
     plugin_icon = "cloud115offline.svg"
     # 插件版本
-    plugin_version = "1.1.3"
+    plugin_version = "1.1.4"
     # 插件作者
     plugin_author = "Autolenuants"
     # 作者主页
@@ -743,6 +743,8 @@ def _task_view(task: Dict[str, Any]) -> Dict[str, Any]:
         "state": _state_text(task.get("state")),
         "progress": f"{progress * 100:.1f}%",
         "size": _human_size(size),
+        "content_path": task.get("content_path") or "",
+        "error": task.get("error") or "",
         "updated": time.strftime("%m-%d %H:%M", time.localtime(int(task.get("updated_at") or 0))),
     }
 
